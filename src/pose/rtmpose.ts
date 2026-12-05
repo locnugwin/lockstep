@@ -84,6 +84,9 @@ export class RtmPose {
   private framesSinceDet = Infinity
   /** run the detector at least every N frames (in between, follow the last pose's box) */
   detEvery = 10
+  /** the last inference started, so release() never frees a session mid-run */
+  private running: Promise<unknown> = Promise.resolve()
+  private released = false
 
   private constructor(
     liveDet: Detector,
@@ -139,7 +142,26 @@ export class RtmPose {
     }
   }
 
-  async estimate(source: CanvasImageSource, W: number, H: number): Promise<Estimate | null> {
+  /** free the ONNX sessions (~150 MB of weights); the instance is unusable afterwards */
+  async release() {
+    if (this.released) return
+    this.released = true
+    await this.running
+    const thorough = await this.thoroughDet?.catch(() => null)
+    await Promise.allSettled([this.liveDet.session.release(), thorough?.session.release(), this.pose.release()])
+  }
+
+  private track<T>(p: Promise<T>): Promise<T> {
+    this.running = p.catch(() => {})
+    return p
+  }
+
+  estimate(source: CanvasImageSource, W: number, H: number): Promise<Estimate | null> {
+    if (this.released) return Promise.resolve(null)
+    return this.track(this.estimateOne(source, W, H))
+  }
+
+  private async estimateOne(source: CanvasImageSource, W: number, H: number): Promise<Estimate | null> {
     // 1. person box: detector every few frames (or when lost), else follow last pose
     let box = this.lastBox
     if (!box || this.framesSinceDet >= this.detEvery) {
@@ -180,7 +202,12 @@ export class RtmPose {
    * Every detected person (up to `max`, by detector order), each posed separately.
    * For offline analysis, where the subject is chosen afterwards over the whole clip.
    */
-  async estimateAll(source: CanvasImageSource, W: number, H: number, max = 5): Promise<Candidate[]> {
+  estimateAll(source: CanvasImageSource, W: number, H: number, max = 5): Promise<Candidate[]> {
+    if (this.released) return Promise.resolve([])
+    return this.track(this.estimateAllImpl(source, W, H, max))
+  }
+
+  private async estimateAllImpl(source: CanvasImageSource, W: number, H: number, max: number): Promise<Candidate[]> {
     // people far in the background can't be the gait subject (see MIN_SUBJECT_HEIGHT): skip them
     const boxes = (await this.detect(source, W, H)).filter((b) => (b[3] - b[1]) / H >= MIN_SUBJECT_HEIGHT).slice(0, max)
     const out: Candidate[] = []
