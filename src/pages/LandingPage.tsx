@@ -9,7 +9,7 @@ export default function LandingPage() {
       >
         Let's Step Together
       </Link>
-      <h1 className="text-5xl font-semibold tracking-tight md:text-7xl">lock.step</h1>
+      <h1 className="text-5xl font-semibold tracking-tight md:text-7xl">Lockstep</h1>
     </main>
   );
 }
