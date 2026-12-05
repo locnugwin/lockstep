@@ -14,6 +14,11 @@ import { MIN_SUBJECT_HEIGHT, type Candidate } from './subjectTrack'
  */
 
 ort.env.wasm.wasmPaths = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ort.env.versions.web}/dist/`
+// The WASM backend (used when there is no WebGPU, e.g. Firefox on Linux) is only usable
+// multi-threaded, which needs a cross-origin-isolated page (see vite.config.ts). ort's own
+// default caps at 4 threads; these models keep scaling to ~8.
+const WASM_THREADS = globalThis.crossOriginIsolated ? Math.min(8, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2))) : 1
+ort.env.wasm.numThreads = WASM_THREADS
 
 export const RTM_MODELS = {
   /** person detectors (NMS baked in); m is far better at separating a patient from a helper */
@@ -44,6 +49,19 @@ const HALPE_TO_MP: [number, number][] = [
 
 type Box = [number, number, number, number] // x1 y1 x2 y2, pixels
 
+/** a loaded person detector plus the letterbox canvas sized for it */
+interface Detector {
+  session: ort.InferenceSession
+  size: number
+  ctx: OffscreenCanvasRenderingContext2D
+}
+
+function makeDetector(session: ort.InferenceSession, size: number): Detector {
+  const ctx = new OffscreenCanvas(size, size).getContext('2d', { willReadFrequently: true })!
+  ctx.imageSmoothingQuality = 'high'
+  return { session, size, ctx }
+}
+
 export interface Estimate {
   /** MediaPipe-33 layout, normalised image coords; visibility = model score (0..1) */
   img: Lm[]
@@ -51,40 +69,49 @@ export interface Estimate {
 }
 
 export class RtmPose {
-  private det: ort.InferenceSession
+  /** detector used for live tracking */
+  private liveDet: Detector
+  /** detector currently in use (the accurate one while in thorough mode) */
+  private det: Detector
+  /** loads the accurate detector on demand when the live one is a faster stand-in */
+  private loadThoroughDet: (() => Promise<Detector>) | null
+  private thoroughDet: Promise<Detector> | null = null
   private pose: ort.InferenceSession
   readonly backend: string
-  private readonly detSize: number
-  private detCanvas: OffscreenCanvas
-  private detCtx: OffscreenCanvasRenderingContext2D
   private poseCanvas = new OffscreenCanvas(POSE_W, POSE_H)
-  private poseCtx = this.poseCanvas.getContext('2d')!
+  private poseCtx = this.poseCanvas.getContext('2d', { willReadFrequently: true })!
   private lastBox: Box | null = null
   private framesSinceDet = Infinity
   /** run the detector at least every N frames (in between, follow the last pose's box) */
   detEvery = 10
 
-  private constructor(det: ort.InferenceSession, pose: ort.InferenceSession, backend: string, detSize: number) {
-    this.det = det
+  private constructor(
+    liveDet: Detector,
+    pose: ort.InferenceSession,
+    backend: string,
+    loadThoroughDet: (() => Promise<Detector>) | null,
+  ) {
+    this.liveDet = liveDet
+    this.det = liveDet
     this.pose = pose
     this.backend = backend
-    this.detSize = detSize
-    this.detCanvas = new OffscreenCanvas(detSize, detSize)
-    this.detCtx = this.detCanvas.getContext('2d')!
-    this.detCtx.imageSmoothingQuality = 'high'
+    this.loadThoroughDet = loadThoroughDet
     this.poseCtx.imageSmoothingQuality = 'high'
   }
 
   static async create(detector: RtmDetector = 'm', onProgress?: (msg: string) => void): Promise<RtmPose> {
-    const detModel = RTM_MODELS.det[detector]
     const tryEP = async (ep: 'webgpu' | 'wasm') => {
       onProgress?.(`Loading RTMPose (${ep})…`)
       const opts: ort.InferenceSession.SessionOptions = { executionProviders: [ep], graphOptimizationLevel: 'all' }
-      const [det, pose] = await Promise.all([
-        ort.InferenceSession.create(detModel.url, opts),
-        ort.InferenceSession.create(RTM_MODELS.pose, opts),
-      ])
-      return new RtmPose(det, pose, ep === 'webgpu' ? 'WebGPU' : 'WASM', detModel.size)
+      const loadDet = async (d: RtmDetector) =>
+        makeDetector(await ort.InferenceSession.create(RTM_MODELS.det[d].url, opts), RTM_MODELS.det[d].size)
+      // On the CPU the m detector takes about a second per run even multi-threaded, which
+      // freezes live tracking every time it fires. Track live with tiny (~10x faster) and
+      // load m only for offline whole-clip analysis, where accuracy matters more than speed.
+      const live: RtmDetector = ep === 'wasm' ? 'tiny' : detector
+      const [det, pose] = await Promise.all([loadDet(live), ort.InferenceSession.create(RTM_MODELS.pose, opts)])
+      const backend = ep === 'webgpu' ? 'WebGPU' : `WASM ×${WASM_THREADS}`
+      return new RtmPose(det, pose, backend, live === detector ? null : () => loadDet(detector))
     }
     if ('gpu' in navigator) {
       try {
@@ -99,6 +126,17 @@ export class RtmPose {
   reset() {
     this.lastBox = null
     this.framesSinceDet = Infinity
+  }
+
+  /** Offline analysis: run the (accurate) detector on every frame instead of following the last pose. */
+  async setThorough(on: boolean) {
+    this.detEvery = on ? 1 : 10
+    if (on && this.loadThoroughDet) {
+      this.thoroughDet ??= this.loadThoroughDet()
+      this.det = await this.thoroughDet
+    } else {
+      this.det = this.liveDet
+    }
   }
 
   async estimate(source: CanvasImageSource, W: number, H: number): Promise<Estimate | null> {
@@ -188,9 +226,8 @@ export class RtmPose {
   }
 
   private async detect(source: CanvasImageSource, W: number, H: number): Promise<Box[]> {
-    const DET_SIZE = this.detSize
+    const { session, size: DET_SIZE, ctx } = this.det
     const ratio = Math.min(DET_SIZE / H, DET_SIZE / W)
-    const ctx = this.detCtx
     ctx.fillStyle = 'rgb(114,114,114)'
     ctx.fillRect(0, 0, DET_SIZE, DET_SIZE)
     ctx.drawImage(source, 0, 0, Math.floor(W * ratio), Math.floor(H * ratio))
@@ -202,8 +239,8 @@ export class RtmPose {
       input[n + i] = px[i * 4 + 1] // G
       input[2 * n + i] = px[i * 4] // R
     }
-    const feeds = { [this.det.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, DET_SIZE, DET_SIZE]) }
-    const out = (await this.det.run(feeds))[this.det.outputNames[0]]
+    const feeds = { [session.inputNames[0]]: new ort.Tensor('float32', input, [1, 3, DET_SIZE, DET_SIZE]) }
+    const out = (await session.run(feeds))[session.outputNames[0]]
     const data = out.data as Float32Array
     const [, num, dim] = out.dims as number[]
 
