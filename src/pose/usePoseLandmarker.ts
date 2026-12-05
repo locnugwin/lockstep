@@ -20,7 +20,7 @@ export interface PoseEstimator {
   reset(): void
   close(): void
   /** offline analysis: trade speed for accuracy (e.g. run the person detector every frame) */
-  setThorough?(on: boolean): void
+  setThorough?(on: boolean): void | Promise<void>
   /**
    * Offline analysis: every person in the frame (the subject is chosen later, over the
    * whole clip, by selectSubject). `toWorld` gives the matching world landmarks.
@@ -91,10 +91,8 @@ async function createRtm(): Promise<PoseEstimator> {
       return { img: r.img, world: liftToWorld(r.img, W / H) }
     },
     reset: () => rtm.reset(),
-    close: () => {},
-    setThorough: (on) => {
-      rtm.detEvery = on ? 1 : 10
-    },
+    close: () => void rtm.release(),
+    setThorough: (on) => rtm.setThorough(on),
     candidates: (video) => rtm.estimateAll(video, video.videoWidth, video.videoHeight),
     toWorld: liftToWorld,
   }

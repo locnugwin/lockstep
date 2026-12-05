@@ -584,7 +584,6 @@ export default function PoseTracker({ onRecording }: Props) {
   )
 }
 
-// ---------- drawing ----------
 // ---------- tape markers ----------
 type Lm = { x: number; y: number; z: number; visibility?: number }
 

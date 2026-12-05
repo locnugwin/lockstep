@@ -39,13 +39,13 @@ export async function analyzeVideo(
 ): Promise<{ frames: RawFrame[]; lastTimestampMs: number }> {
   video.pause()
   estimator.reset()
-  estimator.setThorough?.(true)
+  await estimator.setThorough?.(true)
   try {
     // per-frame marker refinement is stateful and needs the live frame: keep the single-person path
     if (estimator.candidates && estimator.toWorld && !opts.refine) return await runMulti(video, estimator, opts)
     return await runSingle(video, estimator, opts)
   } finally {
-    estimator.setThorough?.(false)
+    await estimator.setThorough?.(false)
     estimator.reset()
   }
 }

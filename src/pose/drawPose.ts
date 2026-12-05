@@ -7,7 +7,10 @@ const RIGHT_IDS = new Set<number>(Object.values(LEG.right))
 /** Clean-up marks joints it couldn't repair with visibility 0: don't draw them. */
 const HIDE_BELOW = 0.05
 
-/** Draw a pose overlay (MediaPipe-33 normalised landmarks) onto a canvas of size w × h. */
+/**
+ * Draws a MediaPipe-33 skeleton (body + legs, no face) onto a canvas sized to the video's
+ * intrinsic resolution. Legs are coloured by side; joint dots by confidence.
+ */
 export function drawPose(
   ctx: CanvasRenderingContext2D,
   pts: { x: number; y: number; visibility: number }[],
@@ -53,4 +56,3 @@ export function drawPose(
     ctx.stroke()
   })
 }
-

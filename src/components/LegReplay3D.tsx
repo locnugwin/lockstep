@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Canvas, useFrame } from '@react-three/fiber'
+import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Grid, OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
 import { LEG, LM, kneeFlexion, type Point, type Recording, type Side } from '@/pose/landmarks'
@@ -49,9 +49,10 @@ export default function LegReplay3D({ recording }: Props) {
   }
   const [ghosts, setGhosts] = useState(true)
   const [trails, setTrails] = useState(true)
+  const [travel, setTravel] = useState(false)
 
   // Convert MediaPipe world coords (y down, z away) to three.js (y up) and put feet on the floor.
-  const frames = useMemo(() => toSceneFrames(recording), [recording])
+  const frames = useMemo(() => toSceneFrames(recording, travel), [recording, travel])
 
   useEffect(() => clock.restart(), [clock, recording])
 
@@ -62,7 +63,7 @@ export default function LegReplay3D({ recording }: Props) {
           <color attach="background" args={['#030806']} />
           <fog attach="fog" args={['#030806', 4, 11]} />
 
-          <Scene frames={frames} clock={clock} prosthetic={prosthetic} ghosts={ghosts} trails={trails} />
+          <Scene frames={frames} clock={clock} prosthetic={prosthetic} ghosts={ghosts} trails={trails} follow={travel} />
 
           <Grid
             args={[10, 10]}
@@ -99,6 +100,9 @@ export default function LegReplay3D({ recording }: Props) {
         <label className="flex items-center gap-2">
           <input type="checkbox" checked={trails} onChange={(e) => setTrails(e.target.checked)} /> Foot trails
         </label>
+        <label className="flex items-center gap-2" title="Planted feet stay put and the body travels forward over them (camera follows)">
+          <input type="checkbox" checked={travel} onChange={(e) => setTravel(e.target.checked)} /> Walk forward
+        </label>
         <span className="ml-auto text-xs text-white/40">
           {recording.frames.length} frames · {recording.duration.toFixed(1)}s ·{' '}
           {(recording.frames.length / Math.max(recording.duration, 0.001)).toFixed(0)} Hz
@@ -118,15 +122,85 @@ interface SceneFrame {
   p: THREE.Vector3[]
 }
 
-function toSceneFrames(rec: Recording): SceneFrame[] {
+const FOOT = {
+  left: [LM.L_HEEL, LM.L_TOE],
+  right: [LM.R_HEEL, LM.R_TOE],
+} as const
+/** a foot must be this much lower (m) than the planted one to take over as the planted foot */
+const CONTACT_SWITCH = 0.012
+/** fastest plausible travel speed (m/s): larger jumps are tracking glitches */
+const MAX_SPEED = 3
+
+function gaussianSmooth(v: number[], sigma: number) {
+  const r = Math.ceil(sigma * 3)
+  return v.map((_, i) => {
+    let s = 0
+    let w = 0
+    for (let k = -r; k <= r; k++) {
+      const x = v[i + k]
+      if (x === undefined) continue
+      const g = Math.exp(-(k * k) / (2 * sigma * sigma))
+      s += x * g
+      w += g
+    }
+    return s / w
+  })
+}
+
+/**
+ * Scene-space frames (y up). Feet are kept in contact with the floor: every frame the lowest
+ * heel/toe is put on the ground (so the hips bob as in real walking, instead of the feet
+ * floating). With `travel`, the planted foot is pinned in place and the body moves over it,
+ * so the skeleton walks forward through space instead of on a treadmill.
+ */
+function toSceneFrames(rec: Recording, travel: boolean): SceneFrame[] {
   const conv = (pt: Point) => new THREE.Vector3(pt[0], -pt[1], -pt[2])
   const frames = rec.frames.map((f) => ({ t: f.t, p: f.world.map(conv) }))
-  // Floor = lowest heel/toe point over the whole clip (robust-ish: 2nd percentile).
-  const footYs = frames
-    .flatMap((f) => [LM.L_HEEL, LM.R_HEEL, LM.L_TOE, LM.R_TOE].map((i) => f.p[i].y))
-    .sort((a, b) => a - b)
-  const floor = footYs[Math.floor(footYs.length * 0.02)] ?? 0
-  for (const f of frames) for (const v of f.p) v.y -= floor
+  if (!frames.length) return frames
+
+  // 1. ground contact: lowest foot point on the floor (lightly smoothed against jitter)
+  const lowest = frames.map((f) => Math.min(...[...FOOT.left, ...FOOT.right].map((i) => f.p[i].y)))
+  const floor = gaussianSmooth(lowest, 1.2)
+  frames.forEach((f, i) => f.p.forEach((v) => (v.y -= floor[i])))
+  if (!travel) return frames
+
+  // 2. which foot is planted: the lower one, with hysteresis so it doesn't flicker
+  const height = (f: SceneFrame, side: Side) => Math.min(f.p[FOOT[side][0]].y, f.p[FOOT[side][1]].y)
+  let planted: Side = height(frames[0], 'left') <= height(frames[0], 'right') ? 'left' : 'right'
+  const plantedAt = frames.map((f) => {
+    const other: Side = planted === 'left' ? 'right' : 'left'
+    if (height(f, other) < height(f, planted) - CONTACT_SWITCH) planted = other
+    return planted
+  })
+
+  // 3. root motion: the body moves by however much the planted foot slid relative to the hips
+  const anchor = (f: SceneFrame, side: Side, out: THREE.Vector3) =>
+    out.addVectors(f.p[FOOT[side][0]], f.p[FOOT[side][1]]).multiplyScalar(0.5)
+  const a = new THREE.Vector3()
+  const b = new THREE.Vector3()
+  const rx = [0]
+  const rz = [0]
+  for (let i = 1; i < frames.length; i++) {
+    const side = plantedAt[i - 1]
+    anchor(frames[i - 1], side, a)
+    anchor(frames[i], side, b)
+    let dx = a.x - b.x
+    let dz = a.z - b.z
+    const max = MAX_SPEED * Math.max(1 / 60, frames[i].t - frames[i - 1].t)
+    const d = Math.hypot(dx, dz)
+    if (d > max) {
+      dx *= max / d
+      dz *= max / d
+    }
+    rx.push(rx[i - 1] + dx)
+    rz.push(rz[i - 1] + dz)
+  }
+  frames.forEach((f, i) =>
+    f.p.forEach((v) => {
+      v.x += rx[i]
+      v.z += rz[i]
+    }),
+  )
   return frames
 }
 
@@ -168,21 +242,44 @@ function Scene({
   prosthetic,
   ghosts,
   trails,
+  follow,
 }: {
   frames: SceneFrame[]
   clock: PlaybackClock
   prosthetic: Prosthetic
   ghosts: boolean
   trails: boolean
+  /** keep the camera on the walker as it travels */
+  follow: boolean
 }) {
   const duration = frames.length ? frames[frames.length - 1].t : 0
   const rigs = useRef<(RigHandle | null)[]>([])
   const trailRefs = useRef<(THREE.Line | null)[]>([])
   const scratch = useRef<THREE.Vector3[]>([])
+  const camera = useThree((s) => s.camera)
+  const controls = useThree((s) => s.controls) as unknown as { target: THREE.Vector3 } | null
+  /** point the camera is currently following (null = not following) */
+  const followed = useRef<THREE.Vector3 | null>(null)
 
   useFrame((_, dt) => {
     clock.advance(dt, duration)
     const c = clock
+
+    // camera follow: shift camera + orbit target by the walker's movement, keeping the user's angle
+    if (controls) {
+      const goal = new THREE.Vector3(0, 0, 0)
+      if (follow && frames.length) {
+        const p = sample(frames, c.t, scratch.current)
+        goal.set((p[LM.L_HIP].x + p[LM.R_HIP].x) / 2, 0, (p[LM.L_HIP].z + p[LM.R_HIP].z) / 2)
+      }
+      const from = followed.current ?? new THREE.Vector3(0, 0, 0)
+      const delta = goal.clone().sub(from)
+      if (delta.lengthSq() > 0) {
+        camera.position.add(delta)
+        controls.target.add(delta)
+      }
+      followed.current = follow ? goal : null
+    }
 
     // main rig (index 0) + ghosts behind it in time
     for (let g = 0; g <= GHOST_COUNT; g++) {
