@@ -16,7 +16,7 @@ export type PoseModel = 'rtmpose' | 'heavy' | 'full' | 'lite'
 export interface PoseEstimator {
   label: string
   /** one frame; timestamps must increase (MediaPipe VIDEO mode) */
-  estimate(video: HTMLVideoElement, tsMs: number): Promise<{ img: Lm[]; world: Lm[] } | null>
+  estimate(video: HTMLVideoElement, tsMs: number, stream?: string): Promise<{ img: Lm[]; world: Lm[] } | null>
   reset(): void
   close(): void
   /** offline analysis: trade speed for accuracy (e.g. run the person detector every frame) */
@@ -27,6 +27,8 @@ export interface PoseEstimator {
    */
   candidates?(video: HTMLVideoElement): Promise<Candidate[]>
   toWorld?(img: Lm[], aspect: number): Lm[]
+  /** can track several cameras at once (estimate's `stream` argument) */
+  multiStream?: boolean
 }
 
 // WASM version must match the installed @mediapipe/tasks-vision package.
@@ -80,10 +82,11 @@ async function createRtm(): Promise<PoseEstimator> {
   const rtm = await RtmPose.create()
   return {
     label: `RTMPose-m · ${rtm.backend}`,
-    async estimate(video) {
+    multiStream: true,
+    async estimate(video, _ts, stream) {
       const W = video.videoWidth
       const H = video.videoHeight
-      const r = await rtm.estimate(video, W, H)
+      const r = await rtm.estimate(video, W, H, stream)
       if (!r) return null
       return { img: r.img, world: liftToWorld(r.img, W / H) }
     },
@@ -110,7 +113,18 @@ export function usePoseEstimator(model: PoseModel): State {
     let instance: PoseEstimator | null = null
     ;(async () => {
       try {
-        instance = model === 'rtmpose' ? await createRtm() : await createMediaPipe(model)
+        if (model === 'rtmpose') {
+          try {
+            instance = await createRtm()
+          } catch (e) {
+            // Keep the app usable (e.g. models not downloaded, or no WebGPU/WASM support):
+            // fall back to MediaPipe Heavy and say why.
+            console.warn('RTMPose unavailable, falling back to MediaPipe:', e)
+            const mp = await createMediaPipe('heavy')
+            const why = e instanceof Error ? e.message : String(e)
+            instance = { ...mp, label: `${mp.label} (RTMPose unavailable: ${why})` }
+          }
+        } else instance = await createMediaPipe(model)
         if (cancelled) {
           instance.close()
           return

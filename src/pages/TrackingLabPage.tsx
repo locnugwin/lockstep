@@ -1,5 +1,7 @@
 import { lazy, Suspense, useState } from 'react'
 import PoseTracker from '@/components/PoseTracker'
+import TwoViewPanel from '@/components/TwoViewPanel'
+import LiveTwoCam from '@/components/LiveTwoCam'
 import type { Recording } from '@/pose/landmarks'
 import { makeDemoRecording } from '@/pose/demoGait'
 
@@ -8,6 +10,9 @@ const LegReplay3D = lazy(() => import('@/components/LegReplay3D'))
 
 export default function TrackingLabPage() {
   const [recording, setRecording] = useState<Recording | null>(null)
+  // the two-camera panel loads its own model instance, so only mount it on request
+  const [twoView, setTwoView] = useState(false)
+  const [twoCam, setTwoCam] = useState(false)
 
   return (
     <div className="lab min-h-full bg-[#0b0e14] text-white [color-scheme:dark]">
@@ -24,6 +29,26 @@ export default function TrackingLabPage() {
         <section>
           <h2 className="mb-3 text-sm font-medium uppercase tracking-wider text-white/50">1 · Live tracking</h2>
           <PoseTracker onRecording={setRecording} />
+
+          <div className="mb-3 mt-8 flex items-center gap-2">
+            <h2 className="mr-auto text-sm font-medium uppercase tracking-wider text-white/50">
+              Live two-camera 3D <span className="normal-case tracking-normal text-white/30">(phone + laptop)</span>
+            </h2>
+            <button className="btn btn-ghost" onClick={() => setTwoCam((v) => !v)}>
+              {twoCam ? 'Hide' : 'Add second camera'}
+            </button>
+          </div>
+          {twoCam && <LiveTwoCam onRecording={setRecording} />}
+
+          <div className="mb-3 mt-8 flex items-center gap-2">
+            <h2 className="mr-auto text-sm font-medium uppercase tracking-wider text-white/50">
+              3 · Two-camera 3D <span className="normal-case tracking-normal text-white/30">(upload side + front clips)</span>
+            </h2>
+            <button className="btn btn-ghost" onClick={() => setTwoView((v) => !v)}>
+              {twoView ? 'Hide' : 'Open'}
+            </button>
+          </div>
+          {twoView && <TwoViewPanel onRecording={setRecording} />}
         </section>
 
         <section>

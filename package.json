@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "models": "bash scripts/fetch-models.sh"
+    "models": "node scripts/fetch-models.mjs",
+    "postinstall": "node scripts/fetch-models.mjs"
   },
   "dependencies": {
     "@mastra/core": "^1.87.0",

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Canvas, useFrame } from '@react-three/fiber'
 import { Grid, OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
-import { LEG, LM, SIDE_COLORS, kneeFlexion, type Point, type Recording, type Side } from '@/pose/landmarks'
+import { LEG, LM, kneeFlexion, type Point, type Recording, type Side } from '@/pose/landmarks'
 
 
 // ---------------------------------------------------------------------------
@@ -57,13 +57,10 @@ export default function LegReplay3D({ recording }: Props) {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="relative h-[520px] overflow-hidden rounded-xl border border-white/10 bg-[#07090d]">
-        <Canvas camera={{ position: [1.15, 0.85, 1.55], fov: 40 }} dpr={[1, 2]} shadows>
-          <color attach="background" args={['#07090d']} />
-          <fog attach="fog" args={['#07090d', 4, 11]} />
-          <hemisphereLight args={['#bcd7ff', '#1a1a22', 0.7]} />
-          <directionalLight position={[3, 5, 2]} intensity={1.6} castShadow shadow-mapSize={[1024, 1024]} />
-          <directionalLight position={[-3, 2, -2]} intensity={0.4} color="#88aaff" />
+      <div className="relative h-[520px] overflow-hidden rounded-xl border border-white/10 bg-[#030806]">
+        <Canvas camera={{ position: [1.15, 0.85, 1.55], fov: 40 }} dpr={[1, 2]}>
+          <color attach="background" args={['#030806']} />
+          <fog attach="fog" args={['#030806', 4, 11]} />
 
           <Scene frames={frames} clock={clock} prosthetic={prosthetic} ghosts={ghosts} trails={trails} />
 
@@ -71,17 +68,13 @@ export default function LegReplay3D({ recording }: Props) {
             args={[10, 10]}
             cellSize={0.1}
             cellThickness={0.5}
-            cellColor="#1f2937"
+            cellColor="#0c2016"
             sectionSize={0.5}
             sectionThickness={1}
-            sectionColor="#334155"
+            sectionColor="#14532d"
             fadeDistance={8}
             infiniteGrid
           />
-          <mesh rotation-x={-Math.PI / 2} position-y={-0.001} receiveShadow>
-            <planeGeometry args={[20, 20]} />
-            <shadowMaterial opacity={0.35} />
-          </mesh>
           <OrbitControls target={[0, 0.5, 0]} enableDamping makeDefault maxPolarAngle={Math.PI / 2 - 0.02} />
         </Canvas>
         <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/60 px-2 py-1 text-xs text-white/70">
@@ -228,11 +221,11 @@ function Scene({
             rigs.current[g] = r
           }}
           ghost={g > 0}
-          opacity={g === 0 ? 1 : 0.32 * (1 - g / (GHOST_COUNT + 1))}
+          opacity={g === 0 ? 0.95 : 0.22 * (1 - g / (GHOST_COUNT + 1))}
           prosthetic={prosthetic}
         />
       ))}
-      {[SIDE_COLORS.left, SIDE_COLORS.left, SIDE_COLORS.right, SIDE_COLORS.right].map((color, k) => (
+      {[LASER.left, LASER.left, LASER.right, LASER.right].map((color, k) => (
         <Trail
           key={k}
           color={color}
@@ -271,41 +264,312 @@ function Trail({ color, faint, ref }: { color: string; faint: boolean; ref: (l: 
 }
 
 // ---------------------------------------------------------------------------
-// Low-poly leg rig
+// Laser leg rig: each leg is one smooth tube (Catmull-Rom spline through hip, knee, ankle,
+// mid-foot and toe) traced in glowing green lines, regenerated every frame so it bends and
+// stretches with the joints.
 // ---------------------------------------------------------------------------
 interface RigHandle {
   update: (p: THREE.Vector3[]) => void
   setVisible: (v: boolean) => void
 }
 
-const UP = new THREE.Vector3(0, 1, 0)
-const tmpDir = new THREE.Vector3()
+/** Laser colours for the replay (two greens so left/right stay distinguishable). */
+const LASER = { left: '#1fff66', right: '#a6ff1f' } as const
+const RADIAL = 10 // lines around each tube
 
-/** Unit-height tapered prism with its base at the origin, pointing +Y. */
-function segmentGeometry(rBase: number, rTip: number, sides = 6) {
-  const g = new THREE.CylinderGeometry(rTip, rBase, 1, sides, 1)
-  g.translate(0, 0.5, 0)
-  return g
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t
+const smooth = (a: number, b: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
+}
+/** rounded closed tip at f = 1 */
+const cap = (f: number) => Math.sqrt(Math.max(0, 1 - f ** 6))
+
+/** cross-section radii [along the reference axis, across it] at position f (0..1) along a segment */
+type Profile = (f: number) => [number, number]
+
+const THIGH: Profile = (f) => {
+  const r = lerp(0.074, 0.05, f) + 0.012 * Math.sin(Math.PI * f) * (1 - f)
+  return [r, r * 1.1]
+}
+const SHIN: Profile = (f) => {
+  const r = lerp(0.05, 0.031, f) + 0.012 * Math.sin(Math.PI * Math.min(1, f / 0.65))
+  return [r, r * 1.08]
+}
+/** prosthetic shank: socket under the knee, thin pylon, widening into the foot */
+const PYLON: Profile = (f) => {
+  let r = lerp(0.058, 0.048, Math.min(1, f / 0.3))
+  r = lerp(r, 0.013, smooth(0.28, 0.42, f))
+  r = lerp(r, 0.031, smooth(0.86, 1, f))
+  return [r, r]
+}
+const MIDFOOT: Profile = (f) => [lerp(0.031, 0.042, f), lerp(0.033, 0.025, f)]
+const FOREFOOT: Profile = (f) => {
+  const c = cap(f)
+  return [lerp(0.042, 0.032, f) * c, lerp(0.025, 0.014, f) * c]
+}
+const HEEL: Profile = (f) => {
+  const c = cap(f)
+  return [0.03 * c, lerp(0.032, 0.024, f) * c]
+}
+const PELVIS: Profile = (f) => {
+  const c = Math.sqrt(Math.max(0, 1 - (2 * f - 1) ** 6))
+  const r = (0.045 + 0.012 * Math.sin(Math.PI * f)) * c
+  return [r * 1.1, r * 0.75]
+}
+const SPINE: Profile = (f) => {
+  const r = lerp(0.032, 0.024, f) * cap(f)
+  return [r, r * 0.8]
 }
 
-const GEO = {
-  thigh: segmentGeometry(0.075, 0.05),
-  shin: segmentGeometry(0.052, 0.034),
-  foot: segmentGeometry(0.038, 0.022, 5),
-  pylon: segmentGeometry(0.014, 0.014, 8),
-  socket: segmentGeometry(0.058, 0.04, 8),
-  pelvis: segmentGeometry(0.05, 0.05, 6),
-  torso: segmentGeometry(0.03, 0.03, 6),
-  joint: new THREE.IcosahedronGeometry(1, 0),
+const C = new THREE.Vector3()
+const T = new THREE.Vector3()
+const A = new THREE.Vector3()
+const B = new THREE.Vector3()
+
+/** A tube along a spline, drawn as lines (strands + rings) with a faint additive fill. */
+class LaserTube {
+  readonly group = new THREE.Group()
+  private readonly pos: THREE.BufferAttribute
+  private readonly rings: { seg: number; f: number }[] = []
+  private readonly curve = new THREE.CatmullRomCurve3([], false, 'centripetal')
+  private readonly lastA = new THREE.Vector3(1, 0, 0)
+  private readonly geos: THREE.BufferGeometry[] = []
+  private readonly mats: THREE.Material[] = []
+
+  private readonly profiles: Profile[]
+
+  constructor(samples: number[], profiles: Profile[], color: string, opacity: number, ghost: boolean) {
+    this.profiles = profiles
+    samples.forEach((n, seg) => {
+      for (let s = 0; s < n; s++) this.rings.push({ seg, f: s / n })
+    })
+    this.rings.push({ seg: samples.length - 1, f: 1 })
+    const R = this.rings.length
+    this.pos = new THREE.BufferAttribute(new Float32Array(R * RADIAL * 3), 3)
+    this.pos.setUsage(THREE.DynamicDrawUsage)
+
+    // strands along the tube, plus a ring every other cross-section
+    const li: number[] = []
+    for (let i = 0; i < R; i++)
+      for (let j = 0; j < RADIAL; j++) {
+        const v = i * RADIAL + j
+        if (i < R - 1) li.push(v, v + RADIAL)
+        if (i % 3 === 0 || i === R - 1) li.push(v, i * RADIAL + ((j + 1) % RADIAL))
+      }
+    const lineGeo = new THREE.BufferGeometry()
+    lineGeo.setAttribute('position', this.pos)
+    lineGeo.setIndex(li)
+    const lineMat = new THREE.LineBasicMaterial({
+      color,
+      transparent: true,
+      opacity: opacity * 0.6,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+    const lines = new THREE.LineSegments(lineGeo, lineMat)
+    lines.frustumCulled = false
+    this.group.add(lines)
+    this.geos.push(lineGeo)
+    this.mats.push(lineMat)
+
+    if (!ghost) {
+      const tri: number[] = []
+      for (let i = 0; i < R - 1; i++)
+        for (let j = 0; j < RADIAL; j++) {
+          const a = i * RADIAL + j
+          const b = i * RADIAL + ((j + 1) % RADIAL)
+          tri.push(a, a + RADIAL, b, b, a + RADIAL, b + RADIAL)
+        }
+      const skinGeo = new THREE.BufferGeometry()
+      skinGeo.setAttribute('position', this.pos)
+      skinGeo.setIndex(tri)
+      const skinMat = new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.045,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+      const skin = new THREE.Mesh(skinGeo, skinMat)
+      skin.frustumCulled = false
+      this.group.add(skin)
+      this.geos.push(skinGeo)
+      this.mats.push(skinMat)
+    }
+  }
+
+  /**
+   * @param ctrl spline control points (profiles.length + 1 of them)
+   * @param ref  direction the first cross-section radius follows (keeps strands from twisting)
+   */
+  update(ctrl: THREE.Vector3[], ref: THREE.Vector3) {
+    const pts = this.curve.points
+    while (pts.length < ctrl.length) pts.push(new THREE.Vector3())
+    for (let i = 0; i < ctrl.length; i++) {
+      if (!Number.isFinite(ctrl[i].x + ctrl[i].y + ctrl[i].z)) {
+        this.group.visible = false
+        return
+      }
+      pts[i].copy(ctrl[i])
+      // coincident points break the centripetal parameterisation
+      if (i > 0 && pts[i].distanceToSquared(pts[i - 1]) < 1e-8) pts[i].y -= 1e-3
+    }
+    this.group.visible = true
+    const nSeg = ctrl.length - 1
+    const arr = this.pos.array as Float32Array
+    this.rings.forEach(({ seg, f }, i) => {
+      const t = Math.min(1, (seg + f) / nSeg)
+      this.curve.getPoint(t, C)
+      this.curve.getTangent(t, T)
+      A.copy(ref).addScaledVector(T, -ref.dot(T))
+      if (A.lengthSq() < 1e-6) A.copy(this.lastA)
+      A.normalize()
+      this.lastA.copy(A)
+      B.crossVectors(T, A).normalize()
+      const [ra, rb] = this.profiles[seg](f)
+      for (let j = 0; j < RADIAL; j++) {
+        const th = (j / RADIAL) * Math.PI * 2
+        const ca = Math.cos(th) * ra
+        const sb = Math.sin(th) * rb
+        const o = (i * RADIAL + j) * 3
+        arr[o] = C.x + A.x * ca + B.x * sb
+        arr[o + 1] = C.y + A.y * ca + B.y * sb
+        arr[o + 2] = C.z + A.z * ca + B.z * sb
+      }
+    })
+    this.pos.needsUpdate = true
+  }
+
+  dispose() {
+    this.geos.forEach((g) => g.dispose())
+    this.mats.forEach((m) => m.dispose())
+  }
 }
 
-function place(mesh: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3, lengthScale = 1) {
-  tmpDir.subVectors(b, a)
-  const len = tmpDir.length() * lengthScale
-  if (len < 1e-5) return
-  mesh.position.copy(a)
-  mesh.quaternion.setFromUnitVectors(UP, tmpDir.normalize())
-  mesh.scale.set(1, len, 1)
+let glowTexture: THREE.Texture | null = null
+/** soft round sprite for the joint nodes */
+function glow() {
+  if (glowTexture) return glowTexture
+  const c = document.createElement('canvas')
+  c.width = c.height = 64
+  const g = c.getContext('2d')!
+  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32)
+  grad.addColorStop(0, 'rgba(255,255,255,1)')
+  grad.addColorStop(0.25, 'rgba(255,255,255,0.8)')
+  grad.addColorStop(1, 'rgba(255,255,255,0)')
+  g.fillStyle = grad
+  g.fillRect(0, 0, 64, 64)
+  glowTexture = new THREE.CanvasTexture(c)
+  return glowTexture
+}
+
+const JOINTS = ['hip', 'knee', 'ankle'] as const
+const X_AXIS = new THREE.Vector3(1, 0, 0)
+const Y_AXIS = new THREE.Vector3(0, 1, 0)
+const lat = new THREE.Vector3()
+const fwd = new THREE.Vector3()
+const hipMid = new THREE.Vector3()
+const shMid = new THREE.Vector3()
+const midfoot = new THREE.Vector3()
+const heelPt = new THREE.Vector3()
+const pelvisA = new THREE.Vector3()
+const pelvisB = new THREE.Vector3()
+const spineTop = new THREE.Vector3()
+
+class LaserRig implements RigHandle {
+  readonly group = new THREE.Group()
+  private readonly legs: Record<Side, { main: LaserTube; heel: LaserTube }>
+  private readonly pelvis: LaserTube
+  private readonly spine: LaserTube
+  private readonly joints: THREE.Points | null = null
+  private readonly jointPos: THREE.BufferAttribute | null = null
+
+  constructor(ghost: boolean, opacity: number, prosthetic: Prosthetic) {
+    const tube = (samples: number[], profiles: Profile[], color: string) => {
+      const t = new LaserTube(samples, profiles, color, opacity, ghost)
+      this.group.add(t.group)
+      return t
+    }
+    const leg = (side: Side) => ({
+      main: tube([14, 14, 5, 6], [THIGH, prosthetic === side ? PYLON : SHIN, MIDFOOT, FOREFOOT], LASER[side]),
+      heel: tube([5], [HEEL], LASER[side]),
+    })
+    this.legs = { left: leg('left'), right: leg('right') }
+    this.pelvis = tube([12], [PELVIS], '#3dd68c')
+    this.spine = tube([8], [SPINE], '#3dd68c')
+
+    if (!ghost) {
+      this.jointPos = new THREE.BufferAttribute(new Float32Array(6 * 3), 3)
+      const g = new THREE.BufferGeometry()
+      g.setAttribute('position', this.jointPos)
+      this.joints = new THREE.Points(
+        g,
+        new THREE.PointsMaterial({
+          color: '#eafff2',
+          size: 0.05,
+          map: glow(),
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        }),
+      )
+      this.joints.frustumCulled = false
+      this.group.add(this.joints)
+    }
+  }
+
+  setVisible(v: boolean) {
+    this.group.visible = v
+  }
+
+  update(p: THREE.Vector3[]) {
+    // body axes: lateral (left hip -> right hip) and forward
+    lat.subVectors(p[LM.R_HIP], p[LM.L_HIP])
+    if (lat.lengthSq() < 1e-8) lat.copy(X_AXIS)
+    lat.normalize()
+    fwd.crossVectors(lat, Y_AXIS)
+    if (fwd.lengthSq() < 1e-6) fwd.copy(X_AXIS)
+    fwd.normalize()
+    hipMid.addVectors(p[LM.L_HIP], p[LM.R_HIP]).multiplyScalar(0.5)
+    shMid.addVectors(p[LM.L_SHOULDER], p[LM.R_SHOULDER]).multiplyScalar(0.5)
+
+    // pelvis: hip to hip, a little wider so the hip joints sit inside it
+    pelvisA.lerpVectors(p[LM.L_HIP], p[LM.R_HIP], -0.1)
+    pelvisB.lerpVectors(p[LM.L_HIP], p[LM.R_HIP], 1.1)
+    this.pelvis.update([pelvisA, pelvisB], Y_AXIS)
+    // short spine stub, 35% of the way to the shoulders, for context
+    spineTop.lerpVectors(hipMid, shMid, 0.35)
+    this.spine.update([hipMid, spineTop], lat)
+
+    let k = 0
+    for (const side of ['left', 'right'] as const) {
+      const l = LEG[side]
+      // mid-foot: 45% from heel to toe, slightly raised, so the foot arches down from the ankle
+      midfoot.lerpVectors(p[l.heel], p[l.toe], 0.45)
+      midfoot.y += 0.015
+      this.legs[side].main.update([p[l.hip], p[l.knee], p[l.ankle], midfoot, p[l.toe]], lat)
+      heelPt.copy(p[l.heel])
+      heelPt.y += 0.012
+      this.legs[side].heel.update([p[l.ankle], heelPt], lat)
+      if (this.jointPos) for (const j of JOINTS) this.jointPos.setXYZ(k++, p[l[j]].x, p[l[j]].y, p[l[j]].z)
+    }
+    if (this.jointPos) this.jointPos.needsUpdate = true
+  }
+
+  dispose() {
+    this.pelvis.dispose()
+    this.spine.dispose()
+    for (const s of ['left', 'right'] as const) {
+      this.legs[s].main.dispose()
+      this.legs[s].heel.dispose()
+    }
+    if (this.joints) {
+      this.joints.geometry.dispose()
+      ;(this.joints.material as THREE.Material).dispose()
+    }
+  }
 }
 
 function Rig({
@@ -319,113 +583,14 @@ function Rig({
   prosthetic: Prosthetic
   ref: (r: RigHandle | null) => void
 }) {
-  const group = useRef<THREE.Group>(null)
-
-  const materials = useMemo(() => {
-    const mk = (color: string, extra: Partial<THREE.MeshStandardMaterialParameters> = {}) =>
-      new THREE.MeshStandardMaterial({
-        color,
-        flatShading: true,
-        roughness: 0.55,
-        metalness: 0.05,
-        transparent: ghost,
-        opacity,
-        wireframe: ghost,
-        depthWrite: !ghost,
-        ...extra,
-      })
-    return {
-      left: mk(SIDE_COLORS.left),
-      right: mk(SIDE_COLORS.right),
-      body: mk('#94a3b8'),
-      joint: mk('#f8fafc', { roughness: 0.3, emissive: '#ffffff', emissiveIntensity: ghost ? 0 : 0.15 }),
-      metal: mk('#cbd5e1', { metalness: 0.9, roughness: 0.25 }),
-      socket: mk('#334155', { roughness: 0.4 }),
-    }
-  }, [ghost, opacity])
-
-  useEffect(() => () => Object.values(materials).forEach((m) => m.dispose()), [materials])
-
+  const rig = useMemo(() => new LaserRig(ghost, opacity, prosthetic), [ghost, opacity, prosthetic])
+  useEffect(() => () => rig.dispose(), [rig])
   useEffect(() => {
-    // Index the rig's named meshes once.
-    const P: Record<string, THREE.Object3D | undefined> = {}
-    group.current?.traverse((o) => {
-      if (o.name) P[o.name] = o
-    })
-    ref({
-      setVisible: (v) => {
-        if (group.current) group.current.visible = v
-      },
-      update: (p) => {
-        const hipMid = tmpA.addVectors(p[LM.L_HIP], p[LM.R_HIP]).multiplyScalar(0.5)
-        const shMid = tmpB.addVectors(p[LM.L_SHOULDER], p[LM.R_SHOULDER]).multiplyScalar(0.5)
-        if (P.pelvis) place(P.pelvis, p[LM.L_HIP], p[LM.R_HIP])
-        // short torso stub (35% of the way to the shoulders) just for context
-        if (P.torso) place(P.torso, hipMid, shMid, 0.35)
-
-        for (const side of ['left', 'right'] as const) {
-          const l = LEG[side]
-          const isPro = prosthetic === side
-          const thigh = P[`${side}-thigh`]
-          const shin = P[`${side}-shin`]
-          const pylon = P[`${side}-pylon`]
-          const socket = P[`${side}-socket`]
-          const foot = P[`${side}-foot`]
-          if (thigh) place(thigh, p[l.hip], p[l.knee])
-          if (shin) {
-            shin.visible = !isPro
-            place(shin, p[l.knee], p[l.ankle])
-          }
-          if (pylon) {
-            pylon.visible = isPro
-            place(pylon, p[l.knee], p[l.ankle])
-          }
-          if (socket) {
-            socket.visible = isPro
-            place(socket, p[l.knee], p[l.ankle], 0.32)
-          }
-          if (foot) place(foot, p[l.heel], p[l.toe])
-          for (const j of ['hip', 'knee', 'ankle'] as const) {
-            const m = P[`${side}-j-${j}`]
-            if (m) m.position.copy(p[l[j]])
-          }
-        }
-      },
-    })
+    ref(rig)
     return () => ref(null)
-  }, [ref, prosthetic])
-
-  const jointSize = ghost ? 0.022 : 0.032
-
-  return (
-    <group ref={group}>
-      <mesh name={'pelvis'} geometry={GEO.pelvis} material={materials.body} castShadow={!ghost} />
-      <mesh name={'torso'} geometry={GEO.torso} material={materials.body} castShadow={!ghost} />
-      {(['left', 'right'] as const).map((side) => (
-        <group key={side}>
-          <mesh name={`${side}-thigh`} geometry={GEO.thigh} material={materials[side]} castShadow={!ghost} />
-          <mesh name={`${side}-shin`} geometry={GEO.shin} material={materials[side]} castShadow={!ghost} />
-          <mesh name={`${side}-pylon`} geometry={GEO.pylon} material={materials.metal} castShadow={!ghost} />
-          <mesh name={`${side}-socket`} geometry={GEO.socket} material={materials.socket} castShadow={!ghost} />
-          <mesh name={`${side}-foot`} geometry={GEO.foot} material={materials[side]} castShadow={!ghost} />
-          {(['hip', 'knee', 'ankle'] as const).map((j) => (
-            <mesh
-              key={j}
-              name={`${side}-j-${j}`}
-              geometry={GEO.joint}
-              material={materials.joint}
-              scale={jointSize}
-              castShadow={!ghost}
-            />
-          ))}
-        </group>
-      ))}
-    </group>
-  )
+  }, [rig, ref])
+  return <primitive object={rig.group} />
 }
-
-const tmpA = new THREE.Vector3()
-const tmpB = new THREE.Vector3()
 
 // ---------------------------------------------------------------------------
 // Transport controls (play / pause / scrub / speed)
@@ -526,10 +691,10 @@ function KneeChart({ recording, clock }: { recording: Recording; clock: Playback
       <div className="mb-1 flex items-center gap-4 text-xs text-white/50">
         <span className="uppercase tracking-wider">Knee flexion (°)</span>
         <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full" style={{ background: SIDE_COLORS.left }} /> Left
+          <span className="h-2 w-2 rounded-full" style={{ background: LASER.left }} /> Left
         </span>
         <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full" style={{ background: SIDE_COLORS.right }} /> Right
+          <span className="h-2 w-2 rounded-full" style={{ background: LASER.right }} /> Right
         </span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="h-40 w-full" preserveAspectRatio="none">
@@ -544,8 +709,8 @@ function KneeChart({ recording, clock }: { recording: Recording; clock: Playback
             </g>
           )
         })}
-        <path d={paths[0]} fill="none" stroke={SIDE_COLORS.left} strokeWidth={2} vectorEffect="non-scaling-stroke" />
-        <path d={paths[1]} fill="none" stroke={SIDE_COLORS.right} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+        <path d={paths[0]} fill="none" stroke={LASER.left} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+        <path d={paths[1]} fill="none" stroke={LASER.right} strokeWidth={2} vectorEffect="non-scaling-stroke" />
         <line ref={head} y1={PAD / 2} y2={H - PAD / 2} stroke="white" strokeOpacity={0.6} vectorEffect="non-scaling-stroke" />
       </svg>
     </div>

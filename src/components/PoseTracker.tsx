@@ -1,15 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { PoseLandmarker } from '@mediapipe/tasks-vision'
+import { drawPose as draw } from '@/pose/drawPose'
 import { usePoseEstimator, type PoseModel } from '@/pose/usePoseLandmarker'
 import { analyzeVideo } from '@/pose/analyzeVideo'
-import { cleanupClip, type CleanupStats, type RawFrame } from '@/pose/cleanup'
+import type { CleanupStats, RawFrame } from '@/pose/cleanup'
+import { buildRecording } from '@/pose/recording'
 import { LandmarkSmoother } from '@/pose/oneEuro'
 import { SpikeGuard } from '@/pose/spikeGuard'
-import { LEG, LOWER_BODY, SIDE_COLORS, kneeFlexion, type Point, type PoseFrame, type Recording } from '@/pose/landmarks'
+import { LEG, SIDE_COLORS, kneeFlexion, type Point, type Recording } from '@/pose/landmarks'
 import { DEFAULT_TAPE, TapeTracker, type MarkerHit, type TapedLegs, type TapeSettings } from '@/pose/tapeMarkers'
 
-const LEFT_IDS = new Set<number>(Object.values(LEG.left))
-const RIGHT_IDS = new Set<number>(Object.values(LEG.right))
 const MAX_RECORD_SECONDS = 120
 
 type Source = { kind: 'none' } | { kind: 'webcam'; stream: MediaStream } | { kind: 'file'; url: string; name: string }
@@ -72,7 +71,9 @@ export default function PoseTracker({ onRecording }: Props) {
   // Mutable loop state kept out of React to avoid re-rendering every frame.
   const loop = useRef({
     lastTs: 0,
-    frames: [] as PoseFrame[],
+    /** raw (spike-guarded, unsmoothed) frames of the current webcam recording */
+    frames: [] as RawFrame[],
+    recMeta: { aspect: 16 / 9, lifted: false, knee: undefined as 'left' | 'right' | undefined },
     recStart: 0,
     recording: false,
     fpsCount: 0,
@@ -162,9 +163,14 @@ export default function PoseTracker({ onRecording }: Props) {
     setRecording(false)
     const frames = L.frames
     L.frames = []
-    if (frames.length > 5) {
-      onRecording({ frames, duration: frames[frames.length - 1].t, createdAt: Date.now() })
-    }
+    // same clean-up as "Analyze whole clip": trims the walk-up/walk-away to the camera,
+    // repairs glitches, keeps a consistent facing through turns
+    const { recording: rec } = buildRecording(frames, {
+      aspect: L.recMeta.aspect,
+      lifted: L.recMeta.lifted,
+      prostheticKnee: L.recMeta.knee,
+    })
+    if (rec) onRecording(rec)
   }, [onRecording])
 
   const startRecording = () => {
@@ -172,6 +178,11 @@ export default function PoseTracker({ onRecording }: Props) {
     if (!video) return
     const L = loop.current
     L.frames = []
+    L.recMeta = {
+      aspect: video.videoWidth / Math.max(1, video.videoHeight),
+      lifted: model.status === 'ready' && !!model.estimator.toWorld,
+      knee: aboveKnee === 'none' ? undefined : aboveKnee,
+    }
     L.recStart = video.currentTime
     L.recording = true
     setRecSeconds(0)
@@ -215,8 +226,10 @@ export default function PoseTracker({ onRecording }: Props) {
       L.lastTs = lastTimestampMs
       if (abort.signal.aborted) return
       // RTMPose rarely mixes up left/right; MediaPipe often does in side views
-      const { frames: clean, stats } = cleanupClip(raw, W / H, {
-        labelTrust: model.model === 'rtmpose' ? 0.3 : 0.002,
+      // clean-up + 3-D lift with hindsight (see buildRecording)
+      const { clean, stats, recording: rec } = buildRecording(raw, {
+        aspect: W / H,
+        lifted: !!model.estimator.toWorld,
         prostheticKnee: aboveKnee === 'none' ? undefined : aboveKnee,
       })
       const a: Analysis = { raw, clean, stats, fps: ANALYSIS_FPS }
@@ -224,14 +237,7 @@ export default function PoseTracker({ onRecording }: Props) {
       setAnalysis(a)
       // Dev hook for automated evaluation scripts.
       if (import.meta.env.DEV) (window as unknown as { __locstepAnalysis?: Analysis }).__locstepAnalysis = a
-      const rec = clean.filter((f) => f.world).map((f) => ({ t: f.t, world: toPoints(f) }))
-      if (rec.length > 5)
-        onRecording({
-          frames: rec,
-          duration: rec[rec.length - 1].t,
-          createdAt: Date.now(),
-          prostheticSide: aboveKnee === 'none' ? undefined : aboveKnee,
-        })
+      if (rec) onRecording(rec)
       video.currentTime = 0
       video.play().catch(() => {})
     } finally {
@@ -361,7 +367,8 @@ export default function PoseTracker({ onRecording }: Props) {
         if (L.recording) {
           const t = tSec - L.recStart
           const last = L.frames[L.frames.length - 1]
-          if (t >= 0 && (!last || t > last.t)) L.frames.push({ t, world })
+          const toLm = (p: { x: number; y: number; z: number; visibility?: number }) => ({ x: p.x, y: p.y, z: p.z, visibility: p.visibility ?? 1 })
+          if (t >= 0 && (!last || t > last.t)) L.frames.push({ t, img: rawImg.map(toLm), world: rawW.map(toLm) })
           if (t > MAX_RECORD_SECONDS) finishRecording()
         }
       }
@@ -578,55 +585,6 @@ export default function PoseTracker({ onRecording }: Props) {
 }
 
 // ---------- drawing ----------
-/** Clean-up marks joints it couldn't repair with visibility 0: don't draw them. */
-const HIDE_BELOW = 0.05
-
-function draw(
-  ctx: CanvasRenderingContext2D,
-  pts: { x: number; y: number; visibility: number }[],
-  w: number,
-  h: number,
-) {
-  const scale = Math.max(w, h) / 1000
-  ctx.lineCap = 'round'
-
-  for (const { start, end } of PoseLandmarker.POSE_CONNECTIONS) {
-    if (start <= 10 || end <= 10) continue // skip face
-    const a = pts[start]
-    const b = pts[end]
-    if (a.visibility < HIDE_BELOW || b.visibility < HIDE_BELOW) continue // known-bad joint
-    const lower = LOWER_BODY.has(start) && LOWER_BODY.has(end)
-    ctx.strokeStyle = lower
-      ? LEFT_IDS.has(start)
-        ? SIDE_COLORS.left
-        : RIGHT_IDS.has(start)
-          ? SIDE_COLORS.right
-          : '#e5e7eb'
-      : 'rgba(255,255,255,0.45)'
-    ctx.lineWidth = (lower ? 5 : 3) * scale
-    ctx.globalAlpha = Math.min(a.visibility, b.visibility) < 0.5 ? 0.35 : 1
-    ctx.beginPath()
-    ctx.moveTo(a.x * w, a.y * h)
-    ctx.lineTo(b.x * w, b.y * h)
-    ctx.stroke()
-  }
-  ctx.globalAlpha = 1
-
-  pts.forEach((p, i) => {
-    if (i <= 10 || p.visibility < HIDE_BELOW) return
-    const lower = LOWER_BODY.has(i)
-    const r = (lower ? 9 : 5) * scale
-    // colour encodes confidence: red (unsure) → green (confident)
-    ctx.fillStyle = `hsl(${Math.round(Math.max(0, Math.min(1, p.visibility)) * 120)} 90% 55%)`
-    ctx.strokeStyle = 'rgba(0,0,0,0.7)'
-    ctx.lineWidth = 2 * scale
-    ctx.beginPath()
-    ctx.arc(p.x * w, p.y * h, r, 0, Math.PI * 2)
-    ctx.fill()
-    ctx.stroke()
-  })
-}
-
 // ---------- tape markers ----------
 type Lm = { x: number; y: number; z: number; visibility?: number }
 
