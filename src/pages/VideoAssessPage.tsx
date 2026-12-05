@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { useNavigate } from 'react-router';
+import { BackButton } from '@/components/BackButton';
 
 const ASSESS_MS = 4200;
 
@@ -146,6 +147,7 @@ export default function VideoAssessPage() {
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
+      <BackButton className="absolute top-4 left-4 md:top-6 md:left-6" />
       <div className="flex w-full max-w-xl flex-col items-center gap-8">
         <div className="text-center">
           <h1 className="text-5xl font-semibold tracking-tight md:text-6xl">Video Assessment</h1>
@@ -196,7 +198,8 @@ function AssessingScreen({
   onCancel: () => void;
 }) {
   return (
-    <main className="flex h-full items-center justify-center p-4">
+    <main className="relative flex h-full items-center justify-center p-4">
+      <BackButton onClick={onCancel} className="absolute top-4 left-4 md:top-6 md:left-6" />
       <div className="flex w-full max-w-md flex-col items-center gap-6 text-center">
         <ProgressRing progress={progress} />
         <h1 className="text-3xl font-semibold tracking-tight md:text-4xl">Assessing video</h1>
