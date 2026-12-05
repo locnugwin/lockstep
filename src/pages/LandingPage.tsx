@@ -23,12 +23,20 @@ function Accent({ children }: { children: string }) {
 export default function LandingPage() {
   return (
     <main className="relative flex h-full flex-col items-center justify-center overflow-hidden px-6">
-      <Link
-        to="/live"
-        className="absolute top-4 right-4 animate-fade-in rounded-full bg-frost px-6 py-3 text-base font-medium text-ink transition [animation-delay:1600ms] hover:bg-ink hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide motion-reduce:animate-none md:top-6 md:right-6"
-      >
-        Let's Step Together
-      </Link>
+      <nav className="absolute top-4 right-4 flex animate-fade-in flex-col-reverse items-end gap-3 [animation-delay:1600ms] motion-reduce:animate-none sm:flex-row md:top-6 md:right-6">
+        <Link
+          to="/assess"
+          className="rounded-full border-2 border-tide px-6 py-3 text-base font-medium text-ink transition hover:bg-tide-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide"
+        >
+          Assess My Performance
+        </Link>
+        <Link
+          to="/live"
+          className="rounded-full border-2 border-frost bg-frost px-6 py-3 text-base font-medium text-ink transition hover:border-ink hover:bg-ink hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide"
+        >
+          Let's Step Together
+        </Link>
+      </nav>
       <h1 className="w-full max-w-2xl">
         <Logo className="h-auto w-full overflow-visible" />
       </h1>

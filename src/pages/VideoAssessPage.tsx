@@ -199,7 +199,7 @@ function AssessingScreen({
     <main className="flex h-full items-center justify-center p-4">
       <div className="flex w-full max-w-md flex-col items-center gap-6 text-center">
         <ProgressRing progress={progress} />
-        <h1 className="text-3xl font-semibold tracking-tight md:text-4xl">Assessing the walk</h1>
+        <h1 className="text-3xl font-semibold tracking-tight md:text-4xl">Assessing video</h1>
         <p className="max-w-full truncate text-sm text-ink-soft">
           {fileName}
           <span aria-hidden> · </span>
