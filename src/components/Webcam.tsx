@@ -64,11 +64,8 @@ export function WebcamFeed({ onPose }: WebcamFeedProps = {}) {
       </div>
 
       <div className="absolute left-4 top-4 flex flex-wrap gap-2 text-xs">
-        <Badge tone={pose.model === 'error' ? 'warn' : undefined}>
-          {pose.model === 'loading' && 'Loading pose model…'}
-          {pose.model === 'error' && `Pose model error: ${pose.error}`}
-          {pose.model === 'ready' && pose.label}
-        </Badge>
+        {pose.model === 'loading' && <Badge>Loading pose model…</Badge>}
+        {pose.model === 'error' && <Badge tone="warn">Pose model error: {pose.error}</Badge>}
         {status === 'live' && pose.model === 'ready' && (
           <>
             <Badge>{pose.fps.toFixed(0)} fps</Badge>
