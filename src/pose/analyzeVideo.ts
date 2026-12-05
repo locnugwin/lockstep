@@ -1,0 +1,95 @@
+import type { Lm, RawFrame } from './cleanup'
+import { selectSubject, type Candidate } from './subjectTrack'
+import type { PoseEstimator } from './usePoseLandmarker'
+
+export interface AnalyzeOptions {
+  /** analysis rate; frames are sampled at exactly 1/fps intervals */
+  fps: number
+  /** must be greater than any timestamp previously given to this estimator (ms) */
+  startTimestampMs: number
+  signal?: AbortSignal
+  onProgress?: (done: number, total: number, frame: RawFrame | null) => void
+  /** optional per-frame hook (e.g. tape markers) that may adjust landmarks before storing */
+  refine?: (video: HTMLVideoElement, img: Lm[], world: Lm[], t: number) => { img: Lm[]; world: Lm[] }
+}
+
+const seek = (video: HTMLVideoElement, t: number) =>
+  new Promise<void>((resolve) => {
+    const done = () => {
+      video.removeEventListener('seeked', done)
+      resolve()
+    }
+    video.addEventListener('seeked', done)
+    video.currentTime = t
+  })
+
+const breathe = () => new Promise((r) => setTimeout(r, 0))
+
+/**
+ * Step through every frame of a clip (paused, seeking) and run the pose model on each.
+ * Unlike real-time playback, no frames are dropped no matter how slow the model is.
+ *
+ * If the estimator can return every person in a frame, the subject is chosen afterwards
+ * with hindsight over the whole clip (see selectSubject) instead of frame by frame.
+ */
+export async function analyzeVideo(
+  video: HTMLVideoElement,
+  estimator: PoseEstimator,
+  opts: AnalyzeOptions,
+): Promise<{ frames: RawFrame[]; lastTimestampMs: number }> {
+  video.pause()
+  estimator.reset()
+  estimator.setThorough?.(true)
+  try {
+    // per-frame marker refinement is stateful and needs the live frame: keep the single-person path
+    if (estimator.candidates && estimator.toWorld && !opts.refine) return await runMulti(video, estimator, opts)
+    return await runSingle(video, estimator, opts)
+  } finally {
+    estimator.setThorough?.(false)
+    estimator.reset()
+  }
+}
+
+async function runSingle(video: HTMLVideoElement, estimator: PoseEstimator, opts: AnalyzeOptions) {
+  const total = Math.max(1, Math.floor(video.duration * opts.fps))
+  const frames: RawFrame[] = []
+  let ts = opts.startTimestampMs
+  for (let i = 0; i < total; i++) {
+    if (opts.signal?.aborted) break
+    const t = i / opts.fps
+    await seek(video, t)
+    ts = Math.max(ts + 1, opts.startTimestampMs + t * 1000)
+    const res = await estimator.estimate(video, ts)
+    let frame: RawFrame = { t, img: null, world: null }
+    if (res) {
+      let { img, world } = res
+      if (opts.refine) ({ img, world } = opts.refine(video, img, world, t))
+      frame = { t, img, world }
+    }
+    frames.push(frame)
+    opts.onProgress?.(i + 1, total, frame)
+    if (i % 4 === 3) await breathe() // let the UI breathe
+  }
+  return { frames, lastTimestampMs: ts }
+}
+
+async function runMulti(video: HTMLVideoElement, estimator: PoseEstimator, opts: AnalyzeOptions) {
+  const total = Math.max(1, Math.floor(video.duration * opts.fps))
+  const cands: Candidate[][] = []
+  for (let i = 0; i < total; i++) {
+    if (opts.signal?.aborted) break
+    await seek(video, i / opts.fps)
+    cands.push(await estimator.candidates!(video))
+    opts.onProgress?.(i + 1, total, null)
+    if (i % 4 === 3) await breathe()
+  }
+  const aspect = video.videoWidth / video.videoHeight
+  const pick = selectSubject(cands, aspect)
+  const frames: RawFrame[] = pick.map((j, i) => {
+    const t = i / opts.fps
+    if (j < 0) return { t, img: null, world: null }
+    const img = cands[i][j].img
+    return { t, img, world: estimator.toWorld!(img, aspect) }
+  })
+  return { frames, lastTimestampMs: opts.startTimestampMs + video.duration * 1000 }
+}

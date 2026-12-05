@@ -3,6 +3,7 @@ import LiveDemoPage from '@/pages/LiveDemoPage';
 import LandingPage from '@/pages/LandingPage';
 import VideoAssessPage from '@/pages/VideoAssessPage';
 import VideoReviewPage from '@/pages/VideoReviewPage';
+import TrackingLabPage from '@/pages/TrackingLabPage';
 
 export default function App() {
   return (
@@ -12,6 +13,7 @@ export default function App() {
         <Route path="/live" element={<LiveDemoPage />} />
         <Route path="/assess" element={<VideoAssessPage />} />
         <Route path="/assess/review" element={<VideoReviewPage />} />
+        <Route path="/lab" element={<TrackingLabPage />} />
       </Routes>
     </BrowserRouter>
   );

@@ -24,3 +24,5 @@ dist-ssr
 *.sw?
 .env
 .mastra
+# large ONNX models (npm run models)
+public/models/

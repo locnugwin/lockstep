@@ -1,0 +1,132 @@
+import { useEffect, useState } from 'react'
+import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision'
+import type { Lm } from './cleanup'
+import { RtmPose, liftToWorld } from './rtmpose'
+import { SubjectSelector } from './subject'
+import type { Candidate } from './subjectTrack'
+
+/**
+ * Pose models behind one interface.
+ *  - rtmpose: RTMPose-m Halpe-26 + YOLOX person detector (onnxruntime-web). Best on the
+ *    ProGait amputee benchmark (ankle 81% vs 55% for MediaPipe Heavy), 2-D only.
+ *  - heavy/full/lite: MediaPipe Pose Landmarker (has metric 3-D world landmarks).
+ */
+export type PoseModel = 'rtmpose' | 'heavy' | 'full' | 'lite'
+
+export interface PoseEstimator {
+  label: string
+  /** one frame; timestamps must increase (MediaPipe VIDEO mode) */
+  estimate(video: HTMLVideoElement, tsMs: number): Promise<{ img: Lm[]; world: Lm[] } | null>
+  reset(): void
+  close(): void
+  /** offline analysis: trade speed for accuracy (e.g. run the person detector every frame) */
+  setThorough?(on: boolean): void
+  /**
+   * Offline analysis: every person in the frame (the subject is chosen later, over the
+   * whole clip, by selectSubject). `toWorld` gives the matching world landmarks.
+   */
+  candidates?(video: HTMLVideoElement): Promise<Candidate[]>
+  toWorld?(img: Lm[], aspect: number): Lm[]
+}
+
+// WASM version must match the installed @mediapipe/tasks-vision package.
+const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm'
+const modelUrl = (m: string) =>
+  `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${m}/float16/latest/pose_landmarker_${m}.task`
+
+const toLm = (p: { x: number; y: number; z: number; visibility?: number }): Lm => ({
+  x: p.x,
+  y: p.y,
+  z: p.z,
+  visibility: p.visibility ?? 1,
+})
+
+async function createMediaPipe(model: 'heavy' | 'full' | 'lite'): Promise<PoseEstimator> {
+  const fileset = await FilesetResolver.forVisionTasks(WASM_URL)
+  const make = (delegate: 'GPU' | 'CPU') =>
+    PoseLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: modelUrl(model), delegate },
+      runningMode: 'VIDEO',
+      // numPoses 2 was benchmarked on ProGait: worse (overlapping people still share one
+      // detector box), so track a single person.
+      numPoses: 1,
+      minPoseDetectionConfidence: 0.5,
+      minPosePresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5,
+    })
+  let delegate: 'GPU' | 'CPU' = 'GPU'
+  let lm: PoseLandmarker
+  try {
+    lm = await make('GPU')
+  } catch {
+    delegate = 'CPU'
+    lm = await make('CPU')
+  }
+  const subject = new SubjectSelector()
+  return {
+    label: `MediaPipe ${model} · ${delegate}`,
+    async estimate(video, tsMs) {
+      const res = lm.detectForVideo(video, tsMs)
+      const who = subject.pick(res.landmarks)
+      if (who < 0) return null
+      return { img: res.landmarks[who].map(toLm), world: res.worldLandmarks[who].map(toLm) }
+    },
+    reset: () => subject.reset(),
+    close: () => lm.close(),
+  }
+}
+
+async function createRtm(): Promise<PoseEstimator> {
+  const rtm = await RtmPose.create()
+  return {
+    label: `RTMPose-m · ${rtm.backend}`,
+    async estimate(video) {
+      const W = video.videoWidth
+      const H = video.videoHeight
+      const r = await rtm.estimate(video, W, H)
+      if (!r) return null
+      return { img: r.img, world: liftToWorld(r.img, W / H) }
+    },
+    reset: () => rtm.reset(),
+    close: () => {},
+    setThorough: (on) => {
+      rtm.detEvery = on ? 1 : 10
+    },
+    candidates: (video) => rtm.estimateAll(video, video.videoWidth, video.videoHeight),
+    toWorld: liftToWorld,
+  }
+}
+
+type State =
+  | { status: 'loading' }
+  | { status: 'ready'; estimator: PoseEstimator; model: PoseModel }
+  | { status: 'error'; error: string; model: PoseModel }
+
+export function usePoseEstimator(model: PoseModel): State {
+  const [state, setState] = useState<State>({ status: 'loading' })
+
+  useEffect(() => {
+    let cancelled = false
+    let instance: PoseEstimator | null = null
+    ;(async () => {
+      try {
+        instance = model === 'rtmpose' ? await createRtm() : await createMediaPipe(model)
+        if (cancelled) {
+          instance.close()
+          return
+        }
+        setState({ status: 'ready', estimator: instance, model })
+      } catch (e) {
+        if (!cancelled) setState({ status: 'error', error: e instanceof Error ? e.message : String(e), model })
+      }
+    })()
+    return () => {
+      cancelled = true
+      instance?.close()
+    }
+  }, [model])
+
+  // While a newly selected model loads, report loading rather than the previous one.
+  if (state.status !== 'loading' && state.model !== model) return { status: 'loading' }
+  return state
+}
