@@ -88,7 +88,7 @@ async function createRtm(): Promise<PoseEstimator> {
       return { img: r.img, world: liftToWorld(r.img, W / H) }
     },
     reset: () => rtm.reset(),
-    close: () => {},
+    close: () => void rtm.release(),
     setThorough: (on) => {
       rtm.detEvery = on ? 1 : 10
     },

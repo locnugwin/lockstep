@@ -1,12 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useLivePose, type LivePoseFrame } from '@/pose/useLivePose';
 
 type Status = 'idle' | 'starting' | 'live' | 'error';
 
-export function WebcamFeed() {
+type WebcamFeedProps = {
+  /** each tracked pose frame (null when no one is in view); e.g. to feed the coach */
+  onPose?: (frame: LivePoseFrame | null) => void;
+};
+
+export function WebcamFeed({ onPose }: WebcamFeedProps = {}) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [status, setStatus] = useState<Status>('idle');
   const [error, setError] = useState<string | null>(null);
+
+  // RTMPose-m starts loading as soon as the page mounts, so it's usually ready by the
+  // time the camera is; it only runs while the camera is live.
+  const pose = useLivePose(videoRef, canvasRef, { active: status === 'live', onFrame: onPose });
 
   async function start() {
     setStatus('starting');
@@ -42,13 +53,29 @@ export function WebcamFeed() {
 
   return (
     <div className="absolute inset-0 bg-ink">
-      {/* personal preference to mirror the video*/}
-      <video
-        ref={videoRef}
-        muted
-        playsInline
-        className="h-full w-full -scale-x-100 object-contain"
-      />
+      {/* personal preference to mirror the video; the skeleton is mirrored with it.
+          Video and canvas share the same box + object-contain so the overlay lines up. */}
+      <div className="absolute inset-0 -scale-x-100">
+        <video ref={videoRef} muted playsInline className="h-full w-full object-contain" />
+        <canvas
+          ref={canvasRef}
+          className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+        />
+      </div>
+
+      <div className="absolute left-4 top-4 flex flex-wrap gap-2 text-xs">
+        <Badge tone={pose.model === 'error' ? 'warn' : undefined}>
+          {pose.model === 'loading' && 'Loading pose model…'}
+          {pose.model === 'error' && `Pose model error: ${pose.error}`}
+          {pose.model === 'ready' && pose.label}
+        </Badge>
+        {status === 'live' && pose.model === 'ready' && (
+          <>
+            <Badge>{pose.fps.toFixed(0)} fps</Badge>
+            {!pose.detected && <Badge tone="warn">No person detected</Badge>}
+          </>
+        )}
+      </div>
 
       {status !== 'live' ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-white">
@@ -73,6 +100,11 @@ export function WebcamFeed() {
       )}
     </div>
   );
+}
+
+function Badge({ children, tone }: { children: ReactNode; tone?: 'warn' }) {
+  const cls = tone === 'warn' ? 'bg-amber-500/90 text-black' : 'bg-black/60 text-white/90';
+  return <span className={`rounded-md px-2 py-1 font-medium backdrop-blur ${cls}`}>{children}</span>;
 }
 
 function describe(err: unknown) {
