@@ -36,7 +36,7 @@ export interface TapeSettings {
 }
 
 export const DEFAULT_TAPE: TapeSettings = {
-  enabled: true,
+  enabled: false,
   legs: 'both',
   darkness: 65,
   maxSaturation: 60,
