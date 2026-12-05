@@ -1,1 +1,23 @@
 @import 'tailwindcss';
+
+@theme {
+
+  --font-sans: 'Figtree Variable', ui-sans-serif, system-ui, sans-serif;
+  --color-ink: #0f2a44;        /* primary text, headings */
+  --color-ink-soft: #4a5b6d;   /* secondary text */
+  --color-tide: #1f7a8c;       /* accent: buttons, focus, highlights */
+  --color-tide-soft: #d7ecef;  /* accent tint */
+  --color-canvas: #f6f4ef;     /* page background (warm off-white) */
+  --color-panel: #e9e6df;      /* placeholder panel fill */
+  --color-panel-edge: #dcd8cf; /* panel border */
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply bg-canvas font-sans text-ink antialiased;
+}
