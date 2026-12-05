@@ -1,4 +1,5 @@
 import { Panel } from '@/components/Panel';
+import { WebcamFeed } from '@/components/Webcam';
 
 export default function LiveDemoPage() {
   return (
@@ -8,7 +9,9 @@ export default function LiveDemoPage() {
         <Panel label="Transcript" />
       </div>
 
-      <Panel label="Live feed" className="min-h-[50vh] md:min-h-0" />
+      <Panel label="Live feed" className="relative min-h-[50vh] overflow-hidden md:min-h-0">
+        <WebcamFeed />
+      </Panel>
     </main>
   );
 }
