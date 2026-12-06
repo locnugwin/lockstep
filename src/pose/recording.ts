@@ -75,7 +75,13 @@ export interface BuildOptions {
 export function buildRecording(
   raw: RawFrame[],
   opts: BuildOptions,
-): { clean: RawFrame[]; stats: CleanupStats; recording: Recording | null } {
+): {
+  clean: RawFrame[]
+  stats: CleanupStats
+  recording: Recording | null
+  /** where the recording's t = 0 falls on the input's clock (s): it starts at the first usable frame */
+  start: number
+} {
   const gated: RawFrame[] = raw.map((f) => {
     if (!f.img) return f
     const v = LEG_JOINTS.reduce((s, i) => s + f.img![i].visibility, 0) / LEG_JOINTS.length
@@ -117,5 +123,5 @@ export function buildRecording(
           raw: unrefined.map((f) => ({ t: f.t - t0, world: f.world.map((p) => [p.x, p.y, p.z, p.visibility] as Point) })),
         }
       : null
-  return { clean, stats, recording }
+  return { clean, stats, recording, start: t0 }
 }

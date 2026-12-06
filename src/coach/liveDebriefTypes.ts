@@ -12,6 +12,14 @@ export type BodyPart = 'hip' | 'knee' | 'ankle' | 'foot' | 'socket' | 'trunk';
 /** moves Melissa can act out herself (src/avatar/rig.ts) to show an exercise */
 export type ExerciseMove = 'squat' | 'balance' | 'heel-raise' | 'side-step' | 'march' | 'weight-shift' | 'stretch' | 'step-up';
 
+/** the step a correction redoes: a knee buckle (in that stance) or a swing-out (in that swing) */
+export interface CorrectedMoment {
+  kind: 'buckle' | 'swing-out';
+  side: DebriefSide;
+  /** seconds into the recording */
+  t: number;
+}
+
 /** a stretch of the recording to replay while a point is made */
 export interface DebriefFocus {
   part: BodyPart;
@@ -61,7 +69,7 @@ export type DebriefStep =
        * for a knee buckle or a swing-out: said after `say`, while the same step done right plays
        * beside theirs (SimHandle.setCompare): how to step instead
        */
-      correction?: { title: string; say: string } | null;
+      correction?: { title: string; say: string; moment: CorrectedMoment } | null;
     }
   /** Melissa pulls the training plan panel in */
   | { kind: 'plan'; say: string; title: string; exercises: PlanCard[] }

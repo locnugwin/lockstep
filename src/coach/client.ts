@@ -1,3 +1,4 @@
+import type { VideoCheck } from '../mastra/agents/video-check-agent';
 import type { Recording } from '../pose/landmarks';
 import type { Debrief } from './debrief';
 import type { SafetyEvent } from './liveCoach';
@@ -29,6 +30,10 @@ export const getSession = (id: string) => call<StoredSession>(`/coach/sessions/$
 export const getDebrief = (id: string, fresh = false) =>
   call<Debrief>(`/coach/sessions/${encodeURIComponent(id)}/debrief${fresh ? '?fresh=1' : ''}`, { method: 'POST' });
 
+/** Does an uploaded video show someone walking? A few of its frames (JPEG data URLs, in order) go to Gemini. */
+export const checkVideo = (images: string[], duration: number, signal?: AbortSignal) =>
+  call<VideoCheck & { ms: number }>('/coach/video-check', { method: 'POST', body: JSON.stringify({ images, duration }), signal });
+
 /**
  * The spoken debrief for /live: posts the walk once and calls `onLine` for every line of the
  * stream as it arrives (the session id, then one step at a time, then `done`), so the coach
@@ -37,7 +42,15 @@ export const getDebrief = (id: string, fresh = false) =>
  */
 export async function streamLiveDebrief(
   recording: Recording,
-  opts: { events?: SafetyEvent[]; signal?: AbortSignal; onLine: (line: DebriefStreamLine) => void },
+  opts: {
+    events?: SafetyEvent[];
+    focus?: 'all' | 'swing-outs';
+    signal?: AbortSignal;
+    onLine: (line: DebriefStreamLine) => void;
+    /** 'upload': a video from /assess, whose own clock runs `timeOffset` s ahead of the recording's */
+    source?: 'live' | 'upload';
+    timeOffset?: number;
+  },
 ): Promise<void> {
   const res = await fetch('/coach/live-debrief', {
     method: 'POST',
@@ -45,6 +58,9 @@ export async function streamLiveDebrief(
     body: JSON.stringify({
       recording: { frames: recording.frames, duration: recording.duration, createdAt: recording.createdAt },
       events: opts.events ?? [],
+      focus: opts.focus ?? 'all',
+      ...(opts.source ? { source: opts.source } : {}),
+      ...(opts.timeOffset ? { timeOffset: opts.timeOffset } : {}),
     }),
     signal: opts.signal,
   });

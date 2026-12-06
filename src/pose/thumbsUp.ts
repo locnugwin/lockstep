@@ -33,11 +33,11 @@ const ARM = {
   left: { shoulder: 11, elbow: 13, wrist: 15, hip: 23 },
   right: { shoulder: 12, elbow: 14, wrist: 16, hip: 24 },
 } as const
-const MIN_VIS = 0.5
-/** forearm at least this far above horizontal (0.5 = 30°): the wrist is clearly above the elbow */
-const MIN_LIFT = 0.5
-/** the wrist no lower than this far down the torso from the shoulder (chest height or above) */
-const MAX_DROP = 0.45
+const MIN_VIS = 0.3
+/** forearm at least this far above horizontal (0.25 = 15°): the wrist above the elbow */
+const MIN_LIFT = 0.25
+/** the wrist no lower than this far down the torso from the shoulder (about belly height or above) */
+const MAX_DROP = 0.75
 
 /**
  * A raised hand (forearm pointing up, hand at chest height or above), in video pixels: the
@@ -143,29 +143,29 @@ function readGesture(r: GestureRecognizer, crop: HTMLCanvasElement): LocalGestur
 // ---------- when to ask Gemini ----------
 
 /** hand held this still, this long, before anything is asked (skips a hand passing by the face) */
-const STILL_MS = 250
+const STILL_MS = 150
 /** moving further than this (in crop sizes) restarts the stillness clock */
-const STILL_MOVE = 0.35
+const STILL_MOVE = 0.5
 /** the pose can drop a frame or two: the hand counts as lowered only after this long without it */
 const LOWER_GRACE_MS = 400
 /** recognizer reads Thumb_Up at least this surely, this many ticks in a row: ask Gemini at once */
-const THUMB_MIN_SCORE = 0.5
+const THUMB_MIN_SCORE = 0.4
 const THUMB_STREAK = 2
 /** recognizer is sure it is something else: don't ask. A far-away thumbs up often reads as a fist, so a fist needs more */
-const OTHER_MIN_SCORE = 0.6
-const FIST_MIN_SCORE = 0.8
+const OTHER_MIN_SCORE = 0.75
+const FIST_MIN_SCORE = 0.92
 const OTHER_GESTURES = new Set(['Open_Palm', 'Victory', 'Pointing_Up', 'Thumb_Down', 'ILoveYou', 'Closed_Fist'])
 /** recognizer can't tell but a hand stays raised: ask after this long, then wait longer each time */
-const UNSURE_FIRST_MS = 1200
-const UNSURE_BACKOFF_MS = [2500, 5000, 5000]
+const UNSURE_FIRST_MS = 600
+const UNSURE_BACKOFF_MS = [1200, 2000, 3000]
 /** after Gemini says no, leave it alone this long (unless the recognizer newly reads a thumbs up) */
-const AFTER_NO_MS = 2000
+const AFTER_NO_MS = 1000
 /** two asks are never closer than this */
 const MIN_GAP_MS = 700
 /** hard cap on uploads */
-const MAX_ASKS_PER_MIN = 10
+const MAX_ASKS_PER_MIN = 20
 /** Gemini taking this long while the recognizer keeps reading a clear thumbs up: the recognizer decides */
-const SLOW_MS = 2500
+const SLOW_MS = 1500
 const STRONG_MIN_SCORE = 0.7
 /** on-device only: this many Thumb_Up reads in a row */
 const LOCAL_STREAK = 3
@@ -247,6 +247,8 @@ export class ThumbsGate {
     const other = !!local && OTHER_GESTURES.has(local.gesture) && local.score >= (local.gesture === 'Closed_Fist' ? FIST_MIN_SCORE : OTHER_MIN_SCORE)
 
     const quiet = { ask: false, confirm: false, raised: true }
+    // the recognizer reading a clear thumbs up several times running is enough on its own
+    if (this.strongStreak >= LOCAL_STREAK) return { ...quiet, confirm: true }
     if (this.offline(now)) return { ...quiet, confirm: this.localStreak >= LOCAL_STREAK }
     if (this.inFlight) return { ...quiet, confirm: now - (this.askedAt ?? now) > SLOW_MS && this.strongStreak >= LOCAL_STREAK }
     if (!heldStill) return quiet
@@ -322,7 +324,7 @@ export interface ThumbsUpStatus {
 const OFF: ThumbsUpStatus = { phase: 'off', hand: null, crop: null, local: null, gemini: null, offline: false, confirmedBy: null, uploads: 0 }
 
 const TICK_MS = 150
-const GEMINI_MIN_CONFIDENCE = 0.6
+const GEMINI_MIN_CONFIDENCE = 0.45
 /** give up on a request after this long (the gate then treats Gemini as unreachable for a while) */
 const REQUEST_TIMEOUT_MS = 6000
 /** keep "not a thumbs up yet" on screen this long after the hand goes down */
