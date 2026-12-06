@@ -1,11 +1,1458 @@
 /**
- * Animates the coach avatar's SVG parts. Nothing is a baked animation: every frame the rig
- * springs the body, hands, eyes and mouth toward wherever the calls below last sent them,
- * so the coach can be driven from code (moveTo, pointAt, bounce, cheer, wave, speaking).
+ * Animates Melissa, the coach avatar. Nothing is a baked animation: every frame the rig works
+ * out a pose (from where she is going, what she is acting out, what she points at, or her own
+ * idle whims) and springs her SVG parts toward it, so she can be driven from code.
  *
- * The avatar is drawn in its own units with the ground at y = 90 and x = 0 down its middle;
- * `x`, `y` and `scale` place it in the surrounding SVG. Parts are found by `data-av`.
+ * `MelissaRig` is the roaming coach of /live (src/live/Melissa.tsx): she lives on a layer over
+ * the whole page, gets about by pogo hops, and can leap between zones, point at things, act
+ * out exercises and tow a panel in. `AvatarRig` below it is the older, boxed-in rig that
+ * src/components/CoachAvatar.tsx still uses.
+ *
+ * She is drawn in her own units with the ground at y = 90 and x = 0 down her middle. Parts
+ * are found by `data-av`.
  */
+
+import type { MelissaMove, PagePoint, PageRect } from '@/live/types';
+
+type Side = 'l' | 'r';
+
+const GROUND = 90;
+const SIDES: Side[] = ['l', 'r'];
+const DEG = Math.PI / 180;
+const TAU = Math.PI * 2;
+/** pulls her back down, in avatar units per second squared */
+const GRAVITY = 1700;
+
+export const now = () => performance.now() / 1000;
+const ease = (rate: number, dt: number) => 1 - Math.exp(-dt * rate);
+const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+const mix = (a: number, b: number, u: number) => a + (b - a) * u;
+const smooth = (u: number) => {
+  const v = clamp(u, 0, 1);
+  return v * v * (3 - 2 * v);
+};
+/** 0 → 1 → 0: rises over [a, b], stays up until c, falls by d */
+const hill = (u: number, a: number, b: number, c: number, d: number) => (u < b ? smooth((u - a) / (b - a)) : u > c ? 1 - smooth((u - c) / (d - c)) : 1);
+const rand = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
+const sign = (v: number) => (v < 0 ? -1 : 1);
+
+// ------------------------------------------------------------------ Melissa on the loose
+
+/** everything about her posture that is a single number; `tp` is where it is headed, `cp` where it is */
+type Pose = {
+  /** pylon length change: negative crouches (the pogo spring), positive stands tall */
+  ext: number;
+  /** socket squash: positive is flatter and wider */
+  squash: number;
+  /** degrees, the whole body about the foot */
+  tilt: number;
+  /** degrees, everything above the ankle while the shoe stays flat */
+  lean: number;
+  /** degrees the shoe's heel lifts, pivoting on the toe (the body rides up with the ankle) */
+  heel: number;
+  /** degrees the toe droops in the air */
+  toe: number;
+  /** degrees of tumble about her middle */
+  spin: number;
+  /** height off the ground */
+  air: number;
+  /** on-the-spot shifts while acting something out: sideways, and the level of the ground under her */
+  ox: number;
+  oy: number;
+  lookX: number;
+  lookY: number;
+  happy: number;
+  squint: number;
+  shadowX: number;
+  shadowY: number;
+  /** how visible the step she hops onto is */
+  step: number;
+};
+
+const pose = (): Pose => ({ ext: 0, squash: 0, tilt: 0, lean: 0, heel: 0, toe: 0, spin: 0, air: 0, ox: 0, oy: 0, lookX: 0, lookY: 0, happy: 0, squint: 0, shadowX: 0, shadowY: 0, step: 0 });
+
+type HandState = {
+  el: SVGGElement;
+  finger: SVGGraphicsElement;
+  sign: number;
+  // where it is now, in her units
+  x: number;
+  y: number;
+  /** how far the finger is out, 0–1 */
+  p: number;
+  ang: number;
+  g: number;
+  // this frame's orders: a spot relative to her chest, or something to reach for
+  tx: number;
+  ty: number;
+  free: boolean;
+  aim: boolean;
+  ax: number;
+  ay: number;
+  point: number;
+  reach: number;
+  stop: number;
+  grip: number;
+};
+
+type Move = MelissaMove | 'wiggle' | 'dust' | 'look' | 'tiptoe';
+type Act = 'none' | 'move' | 'goto' | 'leap' | 'tow';
+
+/** how long each move takes when not told otherwise (seconds), and how many times it repeats */
+const MOVES: Record<Move, [number, number]> = {
+  squat: [3.9, 3],
+  balance: [3.8, 1],
+  'heel-raise': [3.9, 3],
+  'side-step': [3.8, 1],
+  march: [3.6, 6],
+  'weight-shift': [4, 2],
+  stretch: [4.2, 1],
+  'step-up': [4.2, 2],
+  cheer: [1.7, 3],
+  wave: [1.6, 1],
+  nod: [1.1, 2],
+  think: [2.6, 1],
+  peek: [2.2, 1],
+  wiggle: [0.9, 1],
+  dust: [0.95, 1],
+  look: [1.6, 1],
+  tiptoe: [1.5, 1],
+};
+
+/** what she gets up to on her own, and how often */
+const IDLE: [Move | 'wander' | 'bounce', number][] = [
+  ['wander', 5],
+  ['bounce', 1.6],
+  ['look', 2.4],
+  ['wiggle', 1.4],
+  ['weight-shift', 1.4],
+  ['wave', 1],
+  ['peek', 1.1],
+  ['stretch', 0.9],
+  ['tiptoe', 1],
+  ['think', 0.5],
+];
+/** the quiet ones, for while she talks or when motion should be kept down */
+const IDLE_CALM: [Move | 'wander' | 'bounce', number][] = [
+  ['look', 3],
+  ['weight-shift', 1.5],
+  ['nod', 0.8],
+  ['tiptoe', 0.6],
+];
+
+const SIDE_STEPS = [0, -1, 1, -1, 0];
+/** resting hand, relative to her chest */
+const REST_X = 88;
+const REST_Y = 6;
+const CHEST_Y = -65;
+const SHADOW = 66;
+/** the step she hops onto: how far ahead it is, and how high */
+const STEP_X = 98;
+const STEP_H = 30;
+/** how far from her middle the pulling hand holds on, and how far below it her foot is */
+const TOW_X = 100;
+const TOW_Y = 138;
+
+export class MelissaRig {
+  /** the spot on the page under her foot */
+  x: number;
+  y: number;
+  scale: number;
+  /** true while real speech audio plays; `level` (0–1) is its loudness, set every frame */
+  speaking = false;
+  level = 0;
+  /** move the mouth without audio (a muted or unplayable line) */
+  miming = false;
+  /** keep travel and idling low-key (prefers-reduced-motion) */
+  reduced = false;
+  /** just above her head, smoothed: where the caption sits */
+  capX: number;
+  capY: number;
+
+  private t = 0;
+  private vw: number;
+  private vh: number;
+  private resizedAt = -9;
+  // her zone, and inside it: where she can stand, and the floor she wanders on
+  private zx = 0;
+  private zy = 0;
+  private zw = 0;
+  private zh = 0;
+  private base = 1;
+  private ax0 = 0;
+  private ax1 = 0;
+  private ay0 = 0;
+  private ay1 = 0;
+  private fy0 = 0;
+
+  // travel: hop by hop toward dest
+  private destX: number;
+  private destY: number;
+  private hop = 0;
+  private hopT = 0;
+  private hopAir = 0;
+  private hopH = 0;
+  private hopK = 0;
+  private hopDir = 0;
+  private hx0 = 0;
+  private hy0 = 0;
+  private hx1 = 0;
+  private hy1 = 0;
+  private bounces = 0;
+  private stride = 92;
+  private rolling = false;
+  private heavy = false;
+  private face = 1;
+  private flip = 1;
+
+  private readonly tp = pose();
+  private readonly cp = pose();
+  private vExt = 0;
+  private vTilt = 0;
+  private vSquash = 0;
+  private vFall = 0;
+  private falling = false;
+  private lagged = 0;
+  private lv = 0;
+  private lookOn = false;
+  private chestX = 0;
+  private chestY = CHEST_Y;
+  private happyUntil = 0;
+  private blinkAt = 1 + Math.random() * 3;
+  private gazeAt = 0;
+  private gazeX = 4;
+  private gazeY = -1;
+  private pointerX = 0;
+  private pointerY = 0;
+  private pointerAt = -99;
+  private greeted = -99;
+
+  // what she is doing
+  private act: Act = 'none';
+  private actT = 0;
+  private actDur = 0;
+  private actMove: Move = 'wave';
+  private actReps = 1;
+  private actIdle = false;
+  private actVar = 0;
+  private done: (() => void) | null = null;
+  private dir = 1;
+  private roomL = 0;
+  private roomR = 0;
+  private stepAt = 0;
+
+  private idle = true;
+  private idleAt = 0.7;
+  private idleGap = 1;
+  private idleLast: Move | 'wander' | 'bounce' = 'look';
+
+  private pointFn: (() => PagePoint | null) | null = null;
+  private ptX = 0;
+  private ptY = 0;
+  private ptSeen = false;
+  private ptSide = 0;
+  private ptSettled = false;
+  private ptHand = 1;
+
+  // the leap between zones
+  private lx0 = 0;
+  private ly0 = 0;
+  private lx1 = 0;
+  private ly1 = 0;
+  private ls0 = 1;
+  private ls1 = 1;
+  private leapAir = 1;
+  private leapApex = 0;
+  private leapDir = 1;
+  private leapSpin = true;
+  private leapStage = 0;
+
+  // towing
+  private towFn: ((hand: PagePoint) => void) | null = null;
+  private towFromX = 0;
+  private towFromY = 0;
+  private towToX = 0;
+  private towToY = 0;
+  private towDir = 1;
+  private towStage = 0;
+  private towSlipX = 0;
+  private towSlipY = 0;
+  private towTotal = 1;
+  private readonly towAt: PagePoint = { x: 0, y: 0 };
+
+  private readonly parts: {
+    root: SVGGElement;
+    air: SVGGElement;
+    spin: SVGGElement;
+    tilt: SVGGElement;
+    shoe: SVGGElement;
+    upper: SVGGElement;
+    pylon: SVGRectElement;
+    top: SVGGElement;
+    squash: SVGGElement;
+    face: SVGGElement;
+    shadow: SVGEllipseElement;
+    step: SVGGElement;
+    eyes: SVGGElement[];
+    eyeAt: [number, number][];
+    smile: SVGElement;
+    open: SVGEllipseElement;
+  };
+  private readonly hands: Record<Side, HandState>;
+
+  /** `layer` is the SVG that holds her (in page pixels); she starts in the middle of the zone's floor */
+  constructor(layer: SVGSVGElement, zone: PageRect, viewport: { w: number; h: number }) {
+    const q = <T extends Element>(name: string) => {
+      const el = layer.querySelector<T>(`[data-av="${name}"]`);
+      if (!el) throw new Error(`Melissa is missing her ${name} part`);
+      return el;
+    };
+    const eyes = [...layer.querySelectorAll<SVGGElement>('[data-av="eye"]')];
+    this.parts = {
+      root: q('root'),
+      air: q('air'),
+      spin: q('spin'),
+      tilt: q('tilt'),
+      shoe: q('shoe'),
+      upper: q('upper'),
+      pylon: q('pylon'),
+      top: q('top'),
+      squash: q('squash'),
+      face: q('face'),
+      shadow: q('shadow'),
+      step: q('step'),
+      eyes,
+      eyeAt: eyes.map((eye) => {
+        const [x, y] = (eye.dataset.o ?? '0,0').split(',');
+        return [Number(x), Number(y)];
+      }),
+      smile: q('smile'),
+      open: q('open'),
+    };
+    const hand = (side: Side): HandState => {
+      const s = side === 'l' ? -1 : 1;
+      return {
+        el: q(`hand-${side}`),
+        finger: q(`finger-${side}`),
+        sign: s,
+        x: s * REST_X,
+        y: CHEST_Y + REST_Y,
+        p: 0,
+        ang: 0,
+        g: 0,
+        tx: 0,
+        ty: 0,
+        free: true,
+        aim: false,
+        ax: 0,
+        ay: 0,
+        point: 0,
+        reach: 112,
+        stop: 34,
+        grip: 0,
+      };
+    };
+    this.hands = { l: hand('l'), r: hand('r') };
+    this.vw = viewport.w;
+    this.vh = viewport.h;
+    this.fit(zone);
+    this.x = this.destX = (this.ax0 + this.ax1) / 2;
+    this.y = this.destY = (this.fy0 + this.ay1) / 2;
+    this.scale = this.base * this.depth(this.y);
+    this.capX = this.x;
+    this.capY = this.y - 240 * this.scale;
+  }
+
+  // ---------------------------------------------------------------- commands
+
+  /** the page was resized */
+  viewport(w: number, h: number) {
+    this.vw = w;
+    this.vh = h;
+    this.resizedAt = this.t;
+  }
+
+  /**
+   * Give her a new zone. 'quiet' just keeps her inside it (a resize), 'walk' pogos her over,
+   * 'leap' is one big jump; the last two resolve when she has landed in it.
+   */
+  zone(zone: PageRect, how: 'quiet' | 'walk' | 'leap'): Promise<void> {
+    if (how === 'quiet') {
+      // keep her place in the zone as it moves or stretches under her
+      const fx = (this.x - this.ax0) / Math.max(1, this.ax1 - this.ax0);
+      const fy = (this.y - this.fy0) / Math.max(1, this.ay1 - this.fy0);
+      this.fit(zone);
+      if ((this.act === 'none' || this.actIdle) && !this.pointFn) {
+        const dx = mix(this.ax0, this.ax1, clamp(fx, 0, 1)) - this.x;
+        const dy = mix(this.fy0, this.ay1, clamp(fy, 0, 1)) - this.y;
+        if (this.t - this.resizedAt < 0.6 || Math.hypot(dx, dy) < 160) {
+          // a resize: she goes with the page
+          this.x += dx;
+          this.y += dy;
+          this.hx0 += dx;
+          this.hx1 += dx;
+          this.hy0 += dy;
+          this.hy1 += dy;
+          this.capX += dx;
+          this.capY += dy;
+        }
+        // anything bigger she covers on foot
+        this.destX += dx;
+        this.destY += dy;
+      }
+      return Promise.resolve();
+    }
+    const started = this.begin(how === 'leap' ? 'leap' : 'goto');
+    this.fit(zone);
+    if (how === 'walk') {
+      this.destX = clamp(this.x, this.ax0, this.ax1);
+      this.destY = clamp(this.y, this.fy0, this.ay1);
+      return started;
+    }
+    this.lx0 = this.x;
+    this.ly0 = this.y;
+    this.ls0 = this.scale;
+    this.lx1 = (this.ax0 + this.ax1) / 2;
+    this.ly1 = (this.fy0 + this.ay1) / 2;
+    this.ls1 = this.base * this.depth(this.ly1);
+    const far = Math.hypot(this.lx1 - this.lx0, this.ly1 - this.ly0);
+    this.leapDir = Math.abs(this.lx1 - this.lx0) > 8 ? sign(this.lx1 - this.lx0) : this.face;
+    this.face = this.leapDir;
+    this.leapAir = this.reduced ? 0.55 : clamp(0.66 + far / 1500, 0.72, 1.25);
+    // high, but not off the top of the page
+    const headroom = Math.min(this.ly0, this.ly1) - 250 * Math.max(this.ls0, this.ls1) - 12;
+    this.leapApex = this.reduced ? 40 : Math.max(60, Math.min(clamp(far * 0.34, 140, 310), headroom));
+    this.leapSpin = !this.reduced && far > 160 && this.leapApex > 110;
+    this.leapStage = 0;
+    return started;
+  }
+
+  /** pogo over to a spot (where her foot should be), kept inside her zone */
+  goTo(x: number, y = this.y): Promise<void> {
+    const started = this.begin('goto');
+    this.destX = clamp(x, this.ax0, this.ax1);
+    this.destY = clamp(y, this.ay0, this.ay1);
+    return started;
+  }
+
+  pointAt(target: (() => PagePoint | null) | null) {
+    if (target && this.actIdle) this.cancel();
+    if (!target && this.pointFn) this.idleAt = this.t + 0.5;
+    this.pointFn = target;
+    this.ptSeen = false;
+    this.ptSide = 0;
+    this.ptSettled = false;
+  }
+
+  /** act something out on the spot */
+  perform(move: MelissaMove, ms?: number): Promise<void> {
+    const started = this.begin('move');
+    this.play(move, ms === undefined ? undefined : ms / 1000);
+    return started;
+  }
+
+  /** see MelissaHandle.tow; `onMove` gets the same object every frame */
+  tow(from: PagePoint, to: PagePoint, onMove: (hand: PagePoint) => void): Promise<void> {
+    const started = this.begin('tow');
+    this.towFn = onMove;
+    this.towFromX = from.x;
+    this.towFromY = from.y;
+    this.towToX = to.x;
+    this.towToY = to.y;
+    const across = to.x - from.x;
+    this.towDir = Math.abs(across) > 20 ? sign(across) : from.x > this.x ? -1 : 1;
+    this.towStage = 0;
+    this.towStance(from.x, from.y);
+    return started;
+  }
+
+  setIdle(on: boolean) {
+    this.idle = on;
+    if (!on && this.actIdle) this.cancel();
+    this.idleAt = this.t + 0.4;
+  }
+
+  /** she is about to say something: stop wandering off and drop whatever she was fiddling with */
+  attention() {
+    if (this.actIdle) this.cancel();
+    if (this.act === 'none' && !this.pointFn) this.halt();
+    this.idleAt = this.t + rand(1.2, 2);
+  }
+
+  /** a happy little hop (a tap, the end of a line) */
+  cheerUp(bounces = 1) {
+    this.happyUntil = this.t + 1.1;
+    if (this.act === 'none' || this.actIdle) this.bounces = Math.max(this.bounces, bounces);
+  }
+
+  pointer(x: number, y: number) {
+    this.pointerX = x;
+    this.pointerY = y;
+    this.pointerAt = this.t;
+  }
+
+  /** resolve whatever is pending; the rig is being thrown away */
+  dispose() {
+    this.cancel();
+    this.pointFn = null;
+  }
+
+  // ---------------------------------------------------------------- frame
+
+  update(dt: number) {
+    const p = this.tp;
+    const { l, r } = this.hands;
+    this.t += dt;
+    const t = this.t;
+
+    // the neutral pose: breathing, hands floating at rest. Whoever is in charge below overrides it.
+    p.ext = Math.sin(t * 2.1) * 1.3;
+    p.squash = p.tilt = p.lean = p.heel = p.toe = p.spin = p.air = p.ox = p.oy = 0;
+    p.squint = p.shadowX = p.shadowY = p.step = 0;
+    p.happy = t < this.happyUntil ? 1 : 0;
+    this.lookOn = false;
+    for (const side of SIDES) {
+      const h = this.hands[side];
+      h.tx = h.sign * REST_X;
+      h.ty = REST_Y + Math.sin(t * 1.7 + (h.sign > 0 ? 1.3 : 0)) * 3;
+      h.free = true;
+      h.aim = false;
+      h.point = 0;
+      h.grip = 0;
+    }
+
+    if (this.actIdle && (this.pointFn || !this.idle)) this.cancel();
+    if (this.act !== 'none') this.runAct(dt);
+    else if (this.pointFn) this.runPoint();
+    else if (this.idle) this.runIdle();
+
+    // left to herself she stays in her zone (it may have just been resized)
+    if (this.act === 'none' || this.actIdle) {
+      this.destX = clamp(this.destX, this.ax0, this.ax1);
+      this.destY = clamp(this.destY, this.ay0, this.ay1);
+    }
+    if (this.act !== 'leap') this.scale += (this.base * this.depth(this.y) - this.scale) * ease(6, dt);
+
+    this.travel(dt);
+
+    // talking: the mouth follows the voice, the body sways, free hands take turns gesturing
+    const talking = this.speaking || this.miming;
+    const voice = this.speaking ? this.level : this.miming ? Math.abs(Math.sin(t * 17)) * (0.5 + 0.3 * Math.sin(t * 5.3)) : 0;
+    this.lv += (voice - this.lv) * ease(talking ? 28 : 12, dt);
+    if (talking) {
+      p.lean += Math.sin(t * 1.3) * 2.5;
+      p.squash -= this.lv * 0.03;
+      const lead = Math.floor(t / 1.3) % 2 === 0 ? l : r;
+      for (const side of SIDES) {
+        const h = this.hands[side];
+        if (!h.free) continue;
+        h.ty -= h === lead ? 14 + this.lv * 30 : this.lv * 8;
+        if (h === lead) h.tx -= h.sign * 6;
+      }
+    }
+
+    // eyes: on whatever she is busy with, else the pointer when it is close, else a wandering gaze
+    if (!this.lookOn) {
+      const near = t - this.pointerAt < 3 && Math.hypot(this.pointerX - this.x, this.pointerY - (this.y - 150 * this.scale)) < 340 * this.scale + 60;
+      if (near) this.lookAt(this.pointerX, this.pointerY);
+      else {
+        if (t > this.gazeAt) {
+          // mostly toward the cameras and the 3D view on her right, sometimes at you
+          this.gazeAt = t + rand(1.1, 3);
+          const roll = Math.random();
+          this.gazeX = roll < 0.45 ? rand(3.5, 5.5) : roll < 0.75 ? rand(-1, 1) : rand(-5, -2.5);
+          this.gazeY = rand(-2.5, 1.2);
+        }
+        p.lookX = this.gazeX;
+        p.lookY = this.gazeY;
+      }
+    }
+
+    this.settle(dt);
+    this.draw(dt);
+  }
+
+  // ---------------------------------------------------------------- travel
+
+  /** Pogo toward dest: wind up, a ballistic hop, a springy landing; short moves are one small hop. */
+  private travel(dt: number) {
+    const p = this.tp;
+    const s = this.scale;
+    if (this.hop === 0) {
+      const dx = this.destX - this.x;
+      const dy = this.destY - this.y;
+      const far = Math.hypot(dx, dy);
+      const go = far > 2.5;
+      if (!go && this.bounces <= 0) return;
+      // a long trip is covered in a few big bounds rather than a dozen little hops
+      if (!this.rolling) this.stride = clamp(far / s / 4, 92, 240);
+      this.rolling = go;
+      const reach = this.heavy ? 70 : this.stride;
+      const stride = reach * s;
+      const hops = go ? Math.ceil(far / stride) : 1;
+      this.hx0 = this.x;
+      this.hy0 = this.y;
+      this.hx1 = go ? this.x + dx / hops : this.x;
+      this.hy1 = go ? this.y + dy / hops : this.y;
+      const k = go ? clamp(far / hops / (92 * s), 0.25, 1) : 0.7;
+      this.hopK = k;
+      this.hopH = (this.heavy ? 14 : 11 + 21 * k + (reach - 92) * 0.17) * (this.reduced ? 0.4 : 1);
+      this.hopAir = Math.sqrt((8 * this.hopH) / GRAVITY) * (this.heavy ? 1.15 : 1);
+      this.hopDir = go && Math.abs(dx) > 6 ? sign(dx) : 0;
+      // she turns to face where she is going (unless her eyes are on a load or on what she points at)
+      if (go && Math.abs(dx) > 16 * s && this.act !== 'tow' && (this.act !== 'none' || !this.pointFn)) this.face = sign(dx);
+      if (!go) this.bounces--;
+      this.hopT = 0;
+      this.hop = 1;
+    }
+    this.hopT += dt;
+    const k = this.hopK;
+    if (this.hop === 1) {
+      // wind up: the pylon compresses
+      const v = this.hopT / (this.heavy ? 0.14 : 0.09);
+      p.ext -= (6 + 10 * k) * smooth(v * 1.5);
+      p.squash += 0.03 + 0.05 * k;
+      p.tilt += this.hopDir * 3 * k;
+      if (v >= 1) {
+        this.hop = 2;
+        this.hopT = 0;
+        this.vExt += 70;
+      }
+    } else if (this.hop === 2) {
+      const u = Math.min(1, this.hopT / this.hopAir);
+      this.x = mix(this.hx0, this.hx1, u);
+      this.y = mix(this.hy0, this.hy1, u);
+      p.air = Math.max(p.air, this.hopH * 4 * u * (1 - u));
+      // stretched and leaning into it on the way up, swinging the foot through to land
+      p.ext += 2 + 5 * k;
+      p.squash -= 0.05 * k;
+      p.tilt += this.hopDir * (8 - 11 * u) * k;
+      p.toe += 14 * Math.sin(Math.PI * u) * k;
+      if (u >= 1) {
+        this.hop = 3;
+        this.hopT = 0;
+        this.vExt -= 150 + 210 * k;
+        this.vSquash += 2.2 * k;
+        this.vTilt -= this.hopDir * 55 * k;
+      }
+    } else {
+      const more = Math.hypot(this.destX - this.x, this.destY - this.y) > 2.5;
+      if (!more) this.rolling = false;
+      if (this.hopT >= (more || this.bounces > 0 ? (this.heavy ? 0.11 : 0.07) : 0.14)) this.hop = 0;
+    }
+  }
+
+  private get arrived() {
+    return this.hop === 0 && this.bounces <= 0 && Math.hypot(this.destX - this.x, this.destY - this.y) <= 2.5;
+  }
+
+  /** stop where the current hop lands */
+  private halt() {
+    if (this.hop === 2) {
+      this.destX = this.hx1;
+      this.destY = this.hy1;
+    } else {
+      this.destX = this.x;
+      this.destY = this.y;
+      if (this.hop === 1) this.hop = 0;
+    }
+    this.bounces = 0;
+  }
+
+  // ---------------------------------------------------------------- acts
+
+  private begin(act: Act): Promise<void> {
+    this.cancel();
+    this.halt();
+    this.act = act;
+    this.actT = 0;
+    this.actIdle = false;
+    return new Promise<void>((resolve) => {
+      this.done = resolve;
+    });
+  }
+
+  private resolve() {
+    const done = this.done;
+    this.done = null;
+    done?.();
+  }
+
+  /** drop the current act where it stands (its promise resolves) */
+  private cancel() {
+    if (this.act === 'none') return;
+    const c = this.cp;
+    // keep her where the act had put her, rather than snapping back
+    this.x += c.ox * this.scale;
+    this.y += c.oy * this.scale;
+    c.ox = c.oy = c.shadowY = 0;
+    c.spin = 0;
+    this.falling = c.air > 2 && this.hop !== 2;
+    if (this.act !== 'goto') this.halt();
+    this.heavy = false;
+    this.towFn = null;
+    this.act = 'none';
+    this.actIdle = false;
+    this.idleAt = this.t + rand(0.5, 1.2);
+    this.resolve();
+  }
+
+  /** start acting out a move (an idle one when `idle`) */
+  private play(move: Move, seconds?: number, idle = false, variant = 0) {
+    const [usual, reps] = MOVES[move];
+    const dur = seconds ?? usual;
+    this.act = 'move';
+    this.actIdle = idle;
+    this.actMove = move;
+    this.actT = 0;
+    this.actDur = Math.max(0.2, dur);
+    // a shorter run does fewer repeats rather than rushing them
+    this.actReps = Math.max(1, Math.round(reps * Math.min(1, (dur / usual) * 1.15)));
+    this.actVar = variant;
+    const s = this.scale;
+    this.dir = this.face;
+    this.roomL = Math.max(18, (this.x - Math.min(this.ax0, this.x)) / s);
+    this.roomR = Math.max(18, (Math.max(this.ax1, this.x) - this.x) / s);
+    if (move === 'step-up') {
+      // the step goes on the side with room for it
+      const ahead = this.dir > 0 ? this.vw - this.x : this.x;
+      if (ahead < 170 * s) this.dir = this.face = -this.dir;
+      this.stepAt = this.x + this.dir * STEP_X * s;
+    }
+  }
+
+  private runAct(dt: number) {
+    this.actT += dt;
+    if (this.act === 'move') {
+      const u = Math.min(1, this.actT / this.actDur);
+      this.pose(this.actMove, u);
+      if (u >= 1) this.cancel();
+    } else if (this.act === 'goto') {
+      this.lookAt(this.destX + this.face * 200, this.destY - 150 * this.scale);
+      if (this.arrived) this.cancel();
+    } else if (this.act === 'leap') this.runLeap();
+    else this.runTow();
+  }
+
+  /** One big jump to the new zone: crouch, launch, tumble, squash down, a little settling hop. */
+  private runLeap() {
+    const p = this.tp;
+    const { l, r } = this.hands;
+    const d = this.leapDir;
+    const CROUCH = this.reduced ? 0.18 : 0.36;
+    const T = this.actT;
+    if (T < CROUCH) {
+      const v = T / CROUCH;
+      const c = smooth(v * 1.25);
+      p.ext -= 42 * c;
+      p.squash += 0.1 * c;
+      p.tilt -= d * 7 * c;
+      this.put(l, -74 - d * 16, 44, c);
+      this.put(r, 74 - d * 16, 44, c);
+      this.lookAt(this.lx1, this.ly1 - 200);
+    } else if (T < CROUCH + this.leapAir) {
+      if (this.leapStage === 0) {
+        // take off from wherever she actually ended up crouching
+        this.leapStage = 1;
+        this.lx0 = this.x;
+        this.ly0 = this.y;
+        this.ls0 = this.scale;
+        this.vExt += 260;
+      }
+      const u = (T - CROUCH) / this.leapAir;
+      this.x = this.destX = mix(this.lx0, this.lx1, u);
+      this.y = this.destY = mix(this.ly0, this.ly1, u);
+      this.scale = mix(this.ls0, this.ls1, smooth(u));
+      p.air = (this.leapApex / this.scale) * 4 * u * (1 - u);
+      const tuck = hill(u, 0.14, 0.4, 0.6, 0.86);
+      p.spin = this.leapSpin ? d * 360 * smooth((u - 0.1) / 0.76) : d * 16 * Math.sin(TAU * u);
+      p.ext += mix(13, -16, tuck);
+      p.squash += mix(-0.1, 0.05, tuck);
+      p.tilt += d * 10 * (1 - tuck) * (u < 0.5 ? 1 : -0.6);
+      p.toe = 16;
+      p.happy = 1;
+      this.put(l, -104, -40 + Math.sin(this.t * 19) * 5, 1);
+      this.put(r, 104, -40 - Math.sin(this.t * 19) * 5, 1);
+      this.lookAt(this.lx1, this.ly1);
+    } else {
+      if (this.leapStage < 2) {
+        // touchdown: this is when the leap counts as done
+        this.leapStage = 2;
+        this.x = this.destX = this.lx1;
+        this.y = this.destY = this.ly1;
+        this.scale = this.ls1;
+        this.cp.spin = 0;
+        this.vExt -= 430;
+        this.vSquash += 3.4;
+        this.vTilt -= d * 80;
+        this.bounces = this.reduced ? 0 : 1;
+        this.happyUntil = this.t + 1.2;
+        this.resolve();
+      }
+      const v = (T - CROUCH - this.leapAir) / 0.3;
+      const c = 1 - smooth(v);
+      p.ext -= 26 * c;
+      this.put(l, -108, 16, c);
+      this.put(r, 108, 16, c);
+      if (v >= 1 && this.arrived) this.cancel();
+    }
+  }
+
+  /** where she stands to hold something at (hx, hy): ahead of it, on the side it is going */
+  private towStance(hx: number, hy: number) {
+    const s = this.base;
+    this.destX = clamp(hx + this.towDir * TOW_X * s, 64 * s, this.vw - 64 * s);
+    this.destY = clamp(hy + TOW_Y * s, 250 * s, this.vh - 8);
+  }
+
+  /** Go and fetch: hop to the thing, reach back and grab it, haul it over leaning into the pull, let go. */
+  private runTow() {
+    const p = this.tp;
+    const c = this.cp;
+    const s = this.scale;
+    // the load is behind her as she pulls: that side's hand holds it
+    const side = -this.towDir;
+    const h = side < 0 ? this.hands.l : this.hands.r;
+    const other = side < 0 ? this.hands.r : this.hands.l;
+    const at = this.towAt;
+    if (this.towStage === 0) {
+      this.lookAt(this.towFromX, this.towFromY);
+      if (this.arrived) this.towNext();
+      return;
+    }
+    const handX = this.x + c.ox * s + h.x * s;
+    const handY = this.y + (h.y - GROUND + c.oy - c.air) * s;
+    this.face = side;
+    if (this.towStage === 1) {
+      // reach back for it
+      const v = this.actT / 0.42;
+      this.reach(h, this.towFromX, this.towFromY);
+      p.lean += side * 9 * smooth(v);
+      this.lookAt(this.towFromX, this.towFromY);
+      if (v >= 1) {
+        this.towSlipX = this.towFromX - handX;
+        this.towSlipY = this.towFromY - handY;
+        this.towNext();
+      }
+    } else if (this.towStage === 2) {
+      // take hold and take up the strain
+      const v = this.actT / 0.4;
+      this.reach(h, this.towFromX, this.towFromY);
+      h.grip = 1;
+      p.lean += mix(side * 9, -side * 8, smooth(v));
+      p.ext -= 18 * hill(v, 0, 0.5, 0.7, 1.3);
+      p.squash += 0.07 * smooth(v);
+      p.squint = 0.7;
+      this.put(other, -side * 96, 22, smooth(v));
+      this.lookAt(this.towFromX, this.towFromY);
+      at.x = handX + this.towSlipX;
+      at.y = handY + this.towSlipY;
+      this.towFn?.(at);
+      if (v >= 1) {
+        this.heavy = true;
+        this.towStance(this.towToX, this.towToY);
+        this.towTotal = Math.max(1, Math.hypot(this.destX - this.x, this.destY - this.y));
+        this.towNext();
+      }
+    } else if (this.towStage === 3) {
+      // haul: backwards, leaning away from the load, the arm stretched out behind
+      const left = Math.hypot(this.destX - this.x, this.destY - this.y);
+      const e = smooth(1 - left / this.towTotal);
+      p.tilt += this.towDir * 12;
+      p.squint = 0.6;
+      p.lookX = side * 5;
+      p.lookY = 1;
+      this.lookOn = true;
+      // the load is heavy: the hand stays level while she bobs
+      this.put(h, side * 118, 14 + c.air, 1);
+      h.grip = 1;
+      this.put(other, -side * 100, 10 - c.air * 0.4, 1);
+      at.x = handX + this.towSlipX * (1 - e);
+      at.y = handY + this.towSlipY * (1 - e);
+      this.towFn?.(at);
+      if (this.arrived) this.towNext();
+    } else if (this.towStage === 4) {
+      // ease it into place and let go
+      const v = Math.min(1, this.actT / 0.3);
+      const e = smooth(v);
+      this.put(h, side * 118, 14, 1 - e);
+      h.grip = 1 - e;
+      at.x = mix(handX, this.towToX, e);
+      at.y = mix(handY, this.towToY, e);
+      this.towFn?.(at);
+      if (v >= 1) {
+        this.heavy = false;
+        this.towFn = null;
+        this.resolve();
+        this.towNext();
+      }
+    } else {
+      // job done: dust the hands off
+      const u = Math.min(1, this.actT / MOVES.dust[0]);
+      this.pose('dust', u);
+      if (u >= 1) this.cancel();
+    }
+  }
+
+  private towNext() {
+    this.towStage++;
+    this.actT = 0;
+  }
+
+  // ---------------------------------------------------------------- pointing
+
+  /** Stand beside the target, on the side with more room, and keep a finger and both eyes on it. */
+  private runPoint() {
+    let pt: PagePoint | null = null;
+    try {
+      pt = this.pointFn!();
+    } catch {
+      // the thing she was pointing at has gone
+    }
+    if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+      this.ptX = pt.x;
+      this.ptY = pt.y;
+      this.ptSeen = true;
+    }
+    if (!this.ptSeen) return;
+    const p = this.tp;
+    const s = this.base;
+    const tx = this.ptX;
+    const ty = this.ptY;
+    // far enough to stand clear of the legs she points into; her floating hand makes up the distance
+    const gap = 236 * s;
+    const roomL = tx - gap - this.ax0;
+    const roomR = this.ax1 - (tx + gap);
+    if (this.ptSide === 0) this.ptSide = roomL >= roomR ? -1 : 1;
+    // change sides only when this one has run out of room and the other is clearly better
+    else if (this.ptSide < 0 ? roomL < 0 && roomR > roomL + 60 : roomR < 0 && roomL > roomR + 60) this.ptSide = -this.ptSide;
+    const sx = clamp(tx + this.ptSide * gap, this.ax0, this.ax1);
+    let sy = clamp(ty + 138 * s, this.ay0, this.ay1);
+    // no room beside it: stand under it rather than in front of it
+    if (Math.abs(sx - tx) < 72 * s && ty > sy - 250 * s && ty < sy + 12) sy = Math.min(this.ay1, ty + 268 * s);
+    if (!this.ptSettled || Math.hypot(sx - this.destX, sy - this.destY) > 78 * s) {
+      this.destX = sx;
+      this.destY = sy;
+      this.ptSettled = true;
+    }
+    const dx = tx - this.x;
+    if (Math.abs(dx) > 14 * this.scale) this.ptHand = sign(dx);
+    if (Math.abs(dx) > 26 * this.scale) this.face = sign(dx);
+    const h = this.ptHand < 0 ? this.hands.l : this.hands.r;
+    this.reach(h, tx, ty);
+    h.point = 1;
+    h.reach = 196;
+    h.stop = 46;
+    this.lookAt(tx, ty);
+    p.ext += Math.sin(this.t * 4.4) * 1.8;
+  }
+
+  // ---------------------------------------------------------------- idling
+
+  /** Between tasks: wander the floor, fidget, look about. Never the same thing twice running. */
+  private runIdle() {
+    const t = this.t;
+    if (!this.arrived) {
+      this.idleAt = Math.max(this.idleAt, t + this.idleGap);
+      return;
+    }
+    const calm = this.reduced || this.speaking || this.miming;
+    // back down to the floor after pointing at something high up
+    if (this.y < this.fy0 - 6) {
+      this.destY = rand(this.fy0, this.ay1);
+      return;
+    }
+    if (t < this.idleAt) {
+      // someone has come over: say hello, once per visit
+      const near = t - this.pointerAt < 0.6 && Math.hypot(this.pointerX - this.x, this.pointerY - (this.y - 150 * this.scale)) < 170 * this.scale;
+      if (near && !calm && t - this.greeted > 14) {
+        this.greeted = t;
+        this.face = sign(this.pointerX - this.x);
+        this.play('wave', 1.3, true);
+        this.idleLast = 'wave';
+      }
+      return;
+    }
+    const kinds = calm ? IDLE_CALM : IDLE;
+    let total = 0;
+    for (const kind of kinds) if (kind[0] !== this.idleLast) total += kind[1];
+    let roll = Math.random() * total;
+    let pick = kinds[0][0];
+    for (const kind of kinds) {
+      if (kind[0] === this.idleLast) continue;
+      pick = kind[0];
+      roll -= kind[1];
+      if (roll <= 0) break;
+    }
+    this.idleLast = pick;
+    this.idleGap = calm ? rand(1.4, 2.6) : rand(0.6, 1.5);
+    this.idleAt = t + this.idleGap;
+    if (pick === 'wander') {
+      // somewhere else on the floor, not just a shuffle
+      const span = this.ax1 - this.ax0;
+      let x = rand(this.ax0, this.ax1);
+      if (Math.abs(x - this.x) < Math.min(70 * this.scale, span * 0.3)) x = this.x < (this.ax0 + this.ax1) / 2 ? rand(this.x + span * 0.3, this.ax1) : rand(this.ax0, this.x - span * 0.3);
+      this.destX = clamp(x, this.ax0, this.ax1);
+      this.destY = rand(this.fy0, this.ay1);
+    } else if (pick === 'bounce') {
+      this.bounces = Math.random() < 0.5 ? 1 : 2;
+      if (Math.random() < 0.5) this.happyUntil = t + 0.9;
+    } else if (pick === 'look') {
+      this.play('look', rand(1.3, 2), true, Math.floor(Math.random() * 3));
+    } else if (pick === 'weight-shift') this.play(pick, calm ? 3 : 2.2, true);
+    else if (pick === 'stretch') this.play(pick, 2.8, true);
+    else if (pick === 'think') this.play(pick, 2, true);
+    else if (pick === 'peek') {
+      // toward the cameras and the 3D view
+      this.face = 1;
+      this.play(pick, 2, true);
+    } else this.play(pick, undefined, true);
+  }
+
+  // ---------------------------------------------------------------- poses
+
+  /** send a hand to a spot relative to her chest (`k` blends from wherever it would have been) */
+  private put(h: HandState, x: number, y: number, k: number) {
+    h.tx += (x - h.tx) * k;
+    h.ty += (y - h.ty) * k;
+    if (k > 0.05) h.free = false;
+  }
+
+  /** stretch a hand toward a spot on the page */
+  private reach(h: HandState, px: number, py: number) {
+    const c = this.cp;
+    h.aim = true;
+    h.free = false;
+    h.ax = (px - this.x) / this.scale - c.ox;
+    h.ay = (py - this.y) / this.scale + GROUND + c.air - c.oy;
+    h.point = 0;
+    h.reach = 150;
+    h.stop = 0;
+  }
+
+  /** turn her eyes to a spot on the page */
+  private lookAt(px: number, py: number) {
+    const dx = (px - this.x) / this.scale;
+    const dy = (py - this.y) / this.scale + GROUND + this.cp.air + 72;
+    const len = Math.hypot(dx, dy) || 1;
+    const max = Math.min(6, len * 0.08);
+    this.tp.lookX = (dx / len) * max;
+    this.tp.lookY = (dy / len) * max;
+    this.lookOn = true;
+  }
+
+  private eyes(x: number, y: number) {
+    this.tp.lookX = x;
+    this.tp.lookY = y;
+    this.lookOn = true;
+  }
+
+  /** a hop inside one beat of a move: wind up until `a`, in the air until `b`, then settle; returns 0–1 through the air */
+  private beat(v: number, a: number, b: number, height: number, lean: number) {
+    const p = this.tp;
+    if (v < a) {
+      const c = smooth(v / a);
+      p.ext -= (6 + height * 0.35) * c;
+      p.squash += 0.05 * c;
+      p.tilt += lean * 4 * c;
+      return 0;
+    }
+    if (v < b) {
+      const u = (v - a) / (b - a);
+      p.air = height * 4 * u * (1 - u);
+      p.ext += 5;
+      p.squash -= 0.04;
+      p.tilt += lean * (5 - 8 * u);
+      p.toe = 12 * Math.sin(Math.PI * u);
+      return u;
+    }
+    p.ext -= (4 + height * 0.3) * (1 - smooth((v - b) / (1 - b)));
+    return 1;
+  }
+
+  /** The pose `u` (0–1) of the way through a move. Every move reads as the exercise on one leg and two floating hands. */
+  private pose(move: Move, u: number) {
+    const p = this.tp;
+    const t = this.t;
+    const d = this.dir;
+    const { l, r } = this.hands;
+    const front = d > 0 ? r : l;
+    const back = d > 0 ? l : r;
+    const reps = this.actReps;
+    switch (move) {
+      case 'squat': {
+        // slow and deep: the pylon telescopes down, the hands float out and up for balance as she sinks
+        const k = hill((u * reps) % 1, 0.04, 0.42, 0.58, 0.94);
+        p.ext -= 41 * k;
+        p.squash += 0.09 * k;
+        p.lean += d * 4 * k;
+        this.put(l, -90 - 18 * k, 4 - 30 * k, 1);
+        this.put(r, 90 + 18 * k, 4 - 30 * k, 1);
+        this.eyes(d * 2, 1 + 2 * k);
+        break;
+      }
+      case 'balance': {
+        // arms out like a tightrope walker, one long lean with tiny corrections, then a proud settle
+        const hold = hill(u, 0, 0.14, 0.72, 0.82);
+        const out = smooth(u / 0.1) * (1 - smooth((u - 0.8) / 0.06));
+        const proud = hill(u, 0.82, 0.88, 0.95, 1);
+        const a = d * hold * (13 + 1.8 * Math.sin(t * 5.1) + 1.1 * Math.sin(t * 8.3 + 1));
+        p.lean += a * 0.75;
+        p.tilt += a * 0.3;
+        p.squint = 0.35 * hold;
+        this.put(l, -116, -6 + a * 1.5 + Math.sin(t * 9) * 1.5, out);
+        this.put(r, 116, -6 - a * 1.5 - Math.sin(t * 9) * 1.5, out);
+        this.put(l, -60, 35, proud);
+        this.put(r, 60, 35, proud);
+        p.ext += 8 * hill(u, 0.84, 0.88, 0.9, 0.98);
+        if (proud > 0.4) p.happy = 1;
+        this.eyes(d * 2 * hold, -1);
+        break;
+      }
+      case 'tiptoe':
+      case 'heel-raise': {
+        // up onto the toe of the trainer: the heel pivots up, the body rides up and stretches
+        const k = hill((u * reps) % 1, 0.06, 0.36, 0.64, 0.94);
+        p.heel = 31 * k;
+        p.ext += 9 * k;
+        p.squash -= 0.05 * k;
+        p.tilt += Math.sin(t * 7) * 0.9 * k;
+        this.put(l, -98, 2 - 14 * k, 1);
+        this.put(r, 98, 2 - 14 * k, 1);
+        this.eyes(d, -2.5 * k);
+        break;
+      }
+      case 'side-step': {
+        // hands on hips; left, right, left, and back to the middle
+        const n = SIDE_STEPS.length - 1;
+        const i = Math.min(n - 1, Math.floor(u * n));
+        const v = u * n - i;
+        const from = clamp(SIDE_STEPS[i] * 50, -this.roomL, this.roomR);
+        const to = clamp(SIDE_STEPS[i + 1] * 50, -this.roomL, this.roomR);
+        const going = to === from ? 0 : sign(to - from);
+        const a = this.beat(v, 0.36, 0.78, 24, going);
+        p.ox = mix(from, to, a);
+        const hips = hill(u, 0, 0.06, 0.94, 1);
+        this.put(l, -60, 35, hips);
+        this.put(r, 60, 35, hips);
+        this.eyes(going * 4, 1);
+        break;
+      }
+      case 'march': {
+        // hop, hop, hop on the spot, the arms pumping in turn
+        const v = (u * reps) % 1;
+        const a = this.beat(v, 0.16, 0.78, 15, 0);
+        const sw = Math.cos(Math.PI * (u * reps - 0.47));
+        const up = Math.max(0, sw);
+        const down = Math.max(0, -sw);
+        const env = hill(u, 0, 0.05, 0.95, 1);
+        p.tilt += 3.5 * sw * env;
+        p.toe = 12 * Math.sin(Math.PI * a);
+        this.put(l, -82 + 10 * up, 6 - 42 * up + 12 * down, env);
+        this.put(r, 82 - 10 * down, 6 - 42 * down + 12 * up, env);
+        this.eyes(d * 2, 0);
+        break;
+      }
+      case 'weight-shift': {
+        // foot planted, the weight rolls slowly from side to side and the shadow goes with it
+        const w = Math.sin(u * reps * TAU) * hill(u, 0, 0.12, 0.88, 1);
+        p.lean += 13 * w;
+        p.tilt += 2 * w;
+        p.shadowX = 30 * w;
+        p.ext -= 3 * Math.abs(w);
+        this.put(l, -86 - 4 * w, 8 - 9 * w, 1);
+        this.put(r, 86 - 4 * w, 8 + 9 * w, 1);
+        this.eyes(3 * w, 0.5);
+        break;
+      }
+      case 'stretch': {
+        // hands up over the head, then a long lean each way
+        const up = hill(u, 0, 0.14, 0.86, 1);
+        const lean = -15 * hill(u, 0.16, 0.3, 0.42, 0.53) + 15 * hill(u, 0.53, 0.66, 0.78, 0.9);
+        p.lean += lean;
+        p.ext += 9 * up;
+        p.squash -= 0.04 * up;
+        this.put(l, -24 + lean * 2.4, -122 + Math.abs(lean) * 1.4, up);
+        this.put(r, 24 + lean * 2.4, -122 + Math.abs(lean) * 1.4, up);
+        if (up > 0.6) p.happy = 1;
+        break;
+      }
+      case 'step-up': {
+        // up onto a step, stand tall, back down
+        const v = (u * reps) % 1;
+        p.step = hill(u, 0, 0.05, 0.93, 1);
+        if (v < 0.36) {
+          const a = this.beat(v / 0.36, 0.4, 0.99, 24, d);
+          p.ox = d * STEP_X * a;
+          p.oy = -STEP_H * smooth(a * 1.4);
+          p.shadowY = a > 0.45 ? 0 : -p.oy;
+        } else if (v < 0.62) {
+          const c = (v - 0.36) / 0.26;
+          const proud = hill(c, 0.2, 0.36, 0.84, 1);
+          p.ox = d * STEP_X;
+          p.oy = -STEP_H;
+          p.ext += -12 * (1 - smooth(c * 5)) + 5 * proud;
+          this.put(l, -60, 35, proud);
+          this.put(r, 60, 35, proud);
+          if (proud > 0.5) p.happy = 1;
+        } else {
+          const a = this.beat((v - 0.62) / 0.38, 0.2, 0.68, 12, -d);
+          p.ox = d * STEP_X * (1 - a);
+          p.oy = -STEP_H * (1 - smooth(a * 1.3 - 0.3));
+          p.shadowY = a > 0.5 ? -p.oy : 0;
+        }
+        this.eyes(d * 3, v < 0.3 ? -2 : 1);
+        break;
+      }
+      case 'cheer': {
+        const v = (u * reps) % 1;
+        const env = hill(u, 0, 0.08, 0.9, 1);
+        this.beat(v, 0.14, 0.84, 30, 0);
+        p.happy = 1;
+        this.put(l, -78 + Math.sin(t * 16 - 1) * 5, -84, env);
+        this.put(r, 78 + Math.sin(t * 16 + 1) * 5, -84, env);
+        break;
+      }
+      case 'wave': {
+        const env = hill(u, 0, 0.14, 0.84, 1);
+        this.put(front, d * (90 + Math.sin(t * 13) * 13), -54, env);
+        p.lean -= d * 3 * env;
+        p.happy = 1;
+        break;
+      }
+      case 'nod': {
+        const k = hill((u * reps) % 1, 0.05, 0.35, 0.45, 0.9);
+        p.lean += d * 9 * k;
+        p.ext -= 9 * k;
+        this.eyes(d, 2 * k);
+        break;
+      }
+      case 'think': {
+        // a hand to the chin, eyes up and away
+        const k = hill(u, 0, 0.14, 0.84, 1);
+        this.put(front, d * 16, 32 + Math.sin(t * 6) * 1.5, k);
+        this.put(back, -d * 60, 35, k);
+        p.lean -= d * 4 * k;
+        p.squint = 0.3 * k;
+        this.eyes(-d * 4 * k, -5 * k);
+        break;
+      }
+      case 'peek': {
+        // up on the toe, leaning right out, a hand shading the eyes
+        const k = hill(u, 0, 0.22, 0.7, 1);
+        p.lean += d * 20 * k;
+        p.heel = 10 * k;
+        p.ext -= 6 * k;
+        this.put(front, d * 38, -36, k);
+        this.put(back, -d * 98, 22, k);
+        this.eyes(d * 6 * k, 0);
+        break;
+      }
+      case 'wiggle': {
+        const env = hill(u, 0, 0.15, 0.8, 1);
+        const w = Math.sin(u * TAU * 3);
+        p.tilt += 7 * w * env;
+        p.happy = 1;
+        this.put(l, -84, -6 + 8 * w, env);
+        this.put(r, 84, -6 - 8 * w, env);
+        break;
+      }
+      case 'dust': {
+        const k = hill(u, 0, 0.12, 0.74, 0.86);
+        const s = Math.sin(t * 24);
+        this.put(l, -16, 12 + 12 * s, k);
+        this.put(r, 16, 12 - 12 * s, k);
+        p.happy = 1;
+        if (u > 0.7) this.beat((u - 0.7) / 0.3, 0.2, 0.8, 14, 0);
+        break;
+      }
+      case 'look': {
+        const env = hill(u, 0, 0.14, 0.86, 1);
+        if (this.actVar === 0) {
+          // over at the cameras and the 3D view
+          this.eyes(5.5 * env, -1);
+          p.lean += 3 * env;
+        } else if (this.actVar === 1) {
+          // a slow look round: left, up, right
+          this.eyes(-5.5 * hill(u, 0, 0.12, 0.34, 0.46) + 5.5 * hill(u, 0.5, 0.62, 0.88, 1), -4 * hill(u, 0.3, 0.42, 0.5, 0.62));
+        } else {
+          // at you, leaning in a little
+          this.eyes(0, 1.5 * env);
+          p.ext -= 5 * env;
+          p.lean += d * 2 * env;
+        }
+        break;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- springs and drawing
+
+  /** her zone changed: work out her size in it and where she may stand */
+  private fit(zone: PageRect) {
+    this.zx = zone.x;
+    this.zy = zone.y;
+    this.zw = Math.max(1, zone.w);
+    this.zh = Math.max(1, zone.h);
+    const s = (this.base = clamp(Math.min(this.zw / 330, this.zh / 430), 0.42, 1.1));
+    const side = Math.min(this.zw / 2, 100 * s + 6);
+    this.ax0 = this.zx + side;
+    this.ax1 = this.zx + this.zw - side;
+    this.ay1 = this.zy + this.zh - 8 - 6 * s;
+    // high enough up the zone for her head and the caption to still fit in it
+    this.ay0 = Math.min(this.ay1, this.zy + 250 * s + 70);
+    // the floor she wanders on is the bottom strip
+    this.fy0 = Math.max(this.ay0, this.ay1 - Math.max(30, this.zh * 0.17));
+  }
+
+  /** a little smaller toward the back of the floor */
+  private depth(y: number) {
+    return 0.9 + 0.1 * clamp((y - this.fy0) / Math.max(1, this.ay1 - this.fy0), 0, 1);
+  }
+
+  private settle(dt: number) {
+    const p = this.tp;
+    const c = this.cp;
+    // the bouncy parts are real springs, so landings wobble and settle
+    const steps = dt > 0.02 ? 2 : 1;
+    const h = dt / steps;
+    for (let i = 0; i < steps; i++) {
+      this.vExt += (520 * (p.ext - c.ext) - 22 * this.vExt) * h;
+      c.ext += this.vExt * h;
+      this.vTilt += (300 * (p.tilt - c.tilt) - 20 * this.vTilt) * h;
+      c.tilt += this.vTilt * h;
+      this.vSquash += (320 * (p.squash - c.squash) - 15 * this.vSquash) * h;
+      c.squash += this.vSquash * h;
+    }
+    c.ext = clamp(c.ext, -54, 22);
+    c.squash = clamp(c.squash, -0.2, 0.3);
+    c.lean += (p.lean - c.lean) * ease(9, dt);
+    c.heel += (p.heel - c.heel) * ease(12, dt);
+    c.toe += (p.toe - c.toe) * ease(16, dt);
+    c.lookX += (p.lookX - c.lookX) * ease(9, dt);
+    c.lookY += (p.lookY - c.lookY) * ease(9, dt);
+    c.squint += (p.squint - c.squint) * ease(10, dt);
+    c.shadowX += (p.shadowX - c.shadowX) * ease(8, dt);
+    c.shadowY += (p.shadowY - c.shadowY) * ease(14, dt);
+    c.step += (p.step - c.step) * ease(9, dt);
+    c.happy = p.happy;
+    c.ox = p.ox;
+    c.oy = p.oy;
+    c.spin = p.spin;
+    // height is set outright by whatever is throwing her; dropped in mid-air (an act cut short), she falls
+    if (this.falling && p.air <= 0) {
+      this.vFall += GRAVITY * dt;
+      c.air = Math.max(0, c.air - this.vFall * dt);
+      if (c.air === 0) {
+        this.falling = false;
+        this.vExt -= 200;
+      }
+    } else {
+      c.air = p.air;
+      this.falling = false;
+      this.vFall = 0;
+    }
+    this.flip += (this.face - this.flip) * ease(16, dt);
+  }
+
+  private draw(dt: number) {
+    const c = this.cp;
+    const { parts } = this;
+    const s = this.scale;
+    const t = this.t;
+    // turning is a paper flip of the body; it never quite reaches edge-on
+    const f = Math.abs(this.flip) < 0.1 ? (this.flip < 0 ? -0.1 : 0.1) : this.flip;
+    const up = c.air - c.oy;
+    this.lagged += (up - this.lagged) * ease(10, dt);
+    const lag = clamp((up - this.lagged) * 0.55, -16, 16);
+
+    // lifting the heel swings the ankle up and forward about the toe; the body rides on the ankle
+    const ha = c.heel * DEG;
+    const ankleX = 46 - 46 * Math.cos(ha) + 18 * Math.sin(ha);
+    const ankleY = 18 - 46 * Math.sin(ha) - 18 * Math.cos(ha);
+    const squash = c.squash;
+
+    parts.root.setAttribute('transform', `translate(${this.x + c.ox * s} ${this.y}) scale(${s}) translate(0 ${-GROUND})`);
+    parts.air.setAttribute('transform', `translate(0 ${-up})`);
+    parts.spin.setAttribute('transform', `rotate(${c.spin} 0 -25)`);
+    parts.tilt.setAttribute('transform', `rotate(${c.tilt} 0 ${GROUND})`);
+    parts.shoe.setAttribute('transform', `scale(${f} 1) rotate(${c.heel} 46 ${GROUND}) rotate(${c.toe} 0 72)`);
+    parts.upper.setAttribute('transform', `translate(${f * ankleX} ${ankleY}) rotate(${c.lean} 0 72) scale(${f} 1)`);
+    parts.pylon.setAttribute('y', String(6 - c.ext));
+    parts.pylon.setAttribute('height', String(66 + c.ext));
+    parts.top.setAttribute('transform', `translate(0 ${-c.ext})`);
+    parts.squash.setAttribute('transform', `translate(0 -2) scale(${1 + squash * 0.8} ${1 - squash}) translate(0 2)`);
+
+    // the shadow shrinks and fades as she leaves the ground
+    const high = Math.max(0, c.air + c.shadowY);
+    parts.shadow.setAttribute('cx', String(c.shadowX));
+    parts.shadow.setAttribute('cy', String(92 + c.oy + c.shadowY));
+    parts.shadow.setAttribute('rx', String(SHADOW * (1 - Math.min(0.6, high / 170)) * (c.oy < -4 ? 0.72 : 1)));
+    parts.shadow.setAttribute('opacity', String(0.26 * (1 - Math.min(0.7, high / 330))));
+
+    if (c.step > 0.01) {
+      parts.step.style.display = '';
+      parts.step.setAttribute('transform', `translate(${this.stepAt} ${this.y}) scale(${s})`);
+      parts.step.setAttribute('opacity', String(c.step));
+    } else parts.step.style.display = 'none';
+
+    // her chest, roughly: the hands hang off it so they follow every lean and crouch
+    const a = (c.lean + c.tilt) * DEG;
+    this.chestX = f * ankleX + (137 + c.ext) * Math.sin(a) + 18 * Math.sin(c.tilt * DEG);
+    this.chestY = 72 + ankleY - (137 + c.ext) * Math.cos(a);
+    for (const side of SIDES) {
+      const h = this.hands[side];
+      let gx = this.chestX + h.tx;
+      let gy = this.chestY + h.ty;
+      if (h.aim) {
+        // reach out from the shoulder toward the target, stopping short of covering it
+        const sx = this.chestX + h.sign * 30;
+        const vx = h.ax - sx;
+        const vy = h.ay - this.chestY;
+        const len = Math.hypot(vx, vy) || 1;
+        const reach = clamp(len - h.stop, Math.min(44, len), h.reach);
+        gx = sx + (vx / len) * reach;
+        gy = this.chestY + (vy / len) * reach;
+        h.ang = Math.atan2(vy, vx);
+      }
+      const rate = ease(h.aim || h.grip > 0 ? 16 : 11, dt);
+      h.x += (gx - h.x) * rate;
+      h.y += (gy - h.y) * rate;
+      h.p += (h.point - h.p) * ease(9, dt);
+      h.g += (h.grip - h.g) * ease(14, dt);
+      const loose = (1 - h.p) * (1 - h.g);
+      h.el.setAttribute('transform', `translate(${h.x} ${h.y + lag * loose}) rotate(${h.p > 0.02 ? h.ang / DEG : 0}) scale(${1 - 0.14 * h.g})`);
+      h.finger.setAttribute('transform', `scale(${Math.max(0.001, h.p)} 1)`);
+      h.finger.style.visibility = h.p > 0.03 ? 'visible' : 'hidden';
+    }
+
+    parts.face.setAttribute('transform', `translate(${c.lookX * sign(f)} ${c.lookY})`);
+    if (t > this.blinkAt + 0.13) this.blinkAt = t + 1.6 + Math.random() * 3.6;
+    const blink = t > this.blinkAt ? 0.1 : 1 - 0.5 * c.squint;
+    const happy = c.happy > 0.5;
+    for (let i = 0; i < parts.eyes.length; i++) {
+      const eye = parts.eyes[i];
+      const [ex, ey] = parts.eyeAt[i];
+      (eye.firstElementChild as SVGElement).style.display = happy ? 'none' : '';
+      (eye.lastElementChild as SVGElement).style.display = happy ? '' : 'none';
+      eye.setAttribute('transform', `translate(${ex} ${ey}) scale(1 ${happy ? 1 : blink}) translate(${-ex} ${-ey})`);
+    }
+    const talking = this.speaking || this.miming;
+    parts.smile.style.display = talking ? 'none' : '';
+    parts.open.style.display = talking ? '' : 'none';
+    if (talking) parts.open.setAttribute('ry', String(1.2 + this.lv * 8));
+
+    // the caption rides above her head (or her hands, when they are up there): it follows her
+    // about, but not every little hop
+    const top = Math.min(this.chestY - 80, this.hands.l.y - 20, this.hands.r.y - 20);
+    const headX = this.x + (c.ox + this.chestX * 0.6) * s;
+    const headY = this.y + (top - GROUND + c.oy - c.air * 0.55) * s;
+    this.capX += (headX - this.capX) * ease(9, dt);
+    this.capY += (headY - this.capY) * ease(7, dt);
+  }
+}
+
+// ------------------------------------------------------------------ the boxed-in rig (CoachAvatar)
 
 export type RigShape = {
   /** resting hand positions, in avatar units */
@@ -19,14 +1466,8 @@ export type RigShape = {
   reach?: number;
 };
 
-type Side = 'l' | 'r';
 type Hand = { el: SVGGElement; finger: SVGGraphicsElement; x: number; y: number; p: number; ang: number };
 type Point = { x: number; y: number };
-
-const GROUND = 90;
-const SIDES: Side[] = ['l', 'r'];
-export const now = () => performance.now() / 1000;
-const ease = (rate: number, dt: number) => 1 - Math.exp(-dt * rate);
 
 export class AvatarRig {
   x: number;
