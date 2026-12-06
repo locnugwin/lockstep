@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { Link } from 'react-router';
 import { DevSettings } from '@/components/DevSettings';
 import { getProfile, streamLiveDebrief } from '@/coach/client';
-import { CAPTURE_SECONDS, COUNTDOWN_SECONDS, SafetyWatch, checkPosition, lines, type SafetyEvent } from '@/coach/liveCoach';
+import { COUNTDOWN_SECONDS, SafetyWatch, checkPosition, getWalkSeconds, lines, onWalkSeconds, type SafetyEvent } from '@/coach/liveCoach';
 import type { DebriefStep, DebriefStreamLine, PlanCard } from '@/coach/liveDebriefTypes';
 import { CameraTile } from '@/live/CameraTile';
 import { Celebration } from '@/live/Celebration';
@@ -16,11 +16,11 @@ import type { Limb } from '@/pose/limb';
 import { useThumbsUp } from '@/pose/thumbsUp';
 
 /**
- * /live: a 30-second guided walk, start to finish on one screen.
+ * /live: a guided walk (30 seconds unless the developer settings say otherwise), start to finish on one screen.
  *
  *   Melissa roams the left third; on the right, the two cameras over the live 3D body.
  *   Tap her → she introduces herself → step into frame → thumbs up (checked by Gemini) →
- *   3-2-1 → walk for 30 s → the cameras fold away, the 3D replay takes the whole right side,
+ *   3-2-1 → walk → the cameras fold away, the 3D replay takes the whole right side,
  *   she hops into it and talks through what she saw, one step per Next (or Space): pointing
  *   at the leg, flaring up sore spots, then pulling in this week's plan and acting it out.
  *
@@ -194,7 +194,7 @@ export default function LiveDemoPage() {
     const id = ++run.current;
     go('intro');
     void melissa.current?.perform('wave', 1400);
-    for (const line of lines.intro(person.name)) {
+    for (const line of lines.intro(person.name, getWalkSeconds())) {
       await say(line);
       if (run.current !== id) return;
     }
@@ -234,7 +234,7 @@ export default function LiveDemoPage() {
   const watch = useRef(new SafetyWatch());
   const moments = useRef<SafetyEvent[]>([]);
   const saidDuring = useRef(new Set<number>());
-  /** "Your turn!", then three, two, one said in time with the numbers, then the 30 seconds */
+  /** "Your turn!", then three, two, one said in time with the numbers, then the walk */
   const countIn = useCallback(async () => {
     const id = ++run.current;
     setCount(0);
@@ -577,9 +577,12 @@ export default function LiveDemoPage() {
     showStep(0);
   }, [go, say, cams, person.name, onLine, showStep]);
 
-  // ---------- the 30 s walk ----------
+  // ---------- the walk ----------
   useEffect(() => {
     if (stage !== 'walk') return;
+    // the length set when the walk starts; changing the setting mid-walk waits for the next one
+    const total = getWalkSeconds();
+    const during = lines.during(total);
     const stopFrames = cams.onCaptureFrame((f) => watch.current.add(f));
     let lastCheck = 0;
     let lastBuckleCheck = 0;
@@ -608,7 +611,7 @@ export default function LiveDemoPage() {
         if (worry.current || swingCalls >= SWING_OUT_CALLS || t - lastSwingLine < SWING_OUT_GAP_S || t - lastWorry < 4 || t - lastBuckleLine < BUCKLE_REPEAT_S) return true;
         lastSwingLine = t;
         void say(lines.swingOut[swingCalls++ % lines.swingOut.length]);
-        for (const d of lines.during) if (d.at > t && d.at < t + 4) saidDuring.current.add(d.at);
+        for (const d of during) if (d.at > t && d.at < t + 4) saidDuring.current.add(d.at);
         return true;
       }
       // already saying "careful!": that line is finished, not started over
@@ -625,13 +628,13 @@ export default function LiveDemoPage() {
       lastWorry = t;
       void say(e.kind === 'lost' ? lines.lost : e.kind === 'give-way' ? lines.giveWay : lines.stumble, 'worry');
       // a worried word takes the place of the next bit of encouragement
-      for (const d of lines.during) if (d.at > t && d.at < t + 5) saidDuring.current.add(d.at);
+      for (const d of during) if (d.at > t && d.at < t + 5) saidDuring.current.add(d.at);
       return true;
     };
     const id = setInterval(() => {
       if (over) return;
       const t = cams.captureElapsed();
-      if (t >= CAPTURE_SECONDS) {
+      if (t >= total) {
         over = true;
         clearInterval(id);
         void finish();
@@ -653,7 +656,7 @@ export default function LiveDemoPage() {
           for (const e of watch.current.swingOutEvents(form.swingOuts)) if (!react(e, now)) return;
         });
       }
-      for (const d of lines.during) {
+      for (const d of during) {
         if (t >= d.at && !saidDuring.current.has(d.at)) {
           saidDuring.current.add(d.at);
           // (skipped rather than said late when she is busy being worried)
@@ -936,10 +939,11 @@ const MOVES = new Set<string>(['squat', 'balance', 'heel-raise', 'side-step', 'm
 const PILL =
   'inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-medium text-ink shadow-[0_2px_10px_rgba(46,52,64,0.12)] transition hover:bg-tide-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide active:scale-95';
 
-const clock = (t: number) => `0:${String(Math.floor(t)).padStart(2, '0')}`;
+const clock = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
 
 /** what sits over the camera row: the 3-2-1, the recording timer, the thumbs-up check */
 function CameraOverlay({ stage, count, elapsed, checking, onStop }: { stage: Stage; count: number; elapsed: number; checking: boolean; onStop: () => void }) {
+  const total = useSyncExternalStore(onWalkSeconds, getWalkSeconds);
   return (
     <div className="pointer-events-none absolute inset-0">
       {stage === 'countdown' && count > 0 && (
@@ -953,10 +957,10 @@ function CameraOverlay({ stage, count, elapsed, checking, onStop }: { stage: Sta
         <>
           <div className="absolute top-3 right-20 flex items-center gap-2 rounded-full bg-black/65 px-3.5 py-1.5 font-mono text-sm text-white backdrop-blur">
             <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" />
-            {clock(elapsed)} / {clock(CAPTURE_SECONDS)}
+            {clock(elapsed)} / {clock(total)}
           </div>
           <div className="absolute inset-x-6 bottom-3 h-1.5 overflow-hidden rounded-full bg-white/25">
-            <div className="h-full rounded-full bg-red-500 transition-[width] duration-200 ease-linear" style={{ width: `${(elapsed / CAPTURE_SECONDS) * 100}%` }} />
+            <div className="h-full rounded-full bg-red-500 transition-[width] duration-200 ease-linear" style={{ width: `${Math.min(100, (elapsed / total) * 100)}%` }} />
           </div>
           <button onClick={onStop} className="pointer-events-auto absolute top-3 right-3 rounded-full bg-black/65 px-3.5 py-1.5 text-sm font-medium text-white backdrop-blur transition hover:bg-black/80">
             Stop

@@ -7,7 +7,7 @@ import type { Buckle, SwingOut } from '@/coach/buckles';
 
 /**
  * Contracts between the pieces of the /live page (src/pages/LiveDemoPage.tsx):
- *   useLiveCams  two cameras tracked natively, the live 3D feed, and the 30 s capture
+ *   useLiveCams  two cameras tracked natively, the live 3D feed, and the timed capture
  *   SimStage     the 3D body: live while the cameras run, then a replay Melissa talks over
  *   Melissa      the coach avatar, roaming the page on a layer above everything
  *   PlanPanel    the training plan she pulls in
