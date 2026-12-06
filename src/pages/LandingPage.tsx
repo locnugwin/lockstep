@@ -1,9 +1,12 @@
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import Logo from '../components/Logo';
+import { Melissa } from '@/live/Melissa';
+import type { MelissaHandle, MelissaMove, PageRect } from '@/live/types';
 
 function Accent({ children }: { children: string }) {
   return (
-    <span className="relative inline-block text-tide">
+    <span data-boop="word" className="relative inline-block text-tide">
       {children}
       <span aria-hidden="true" className="absolute inset-x-0 -bottom-3 flex justify-between">
         {[0, 1, 2, 3, 4].map((i) => (
@@ -22,29 +25,168 @@ function Accent({ children }: { children: string }) {
 
 export default function LandingPage() {
   return (
-    <main className="relative flex h-full flex-col items-center justify-center overflow-hidden px-6">
-      <nav className="absolute top-4 right-4 flex animate-fade-in flex-col-reverse items-end gap-3 [animation-delay:1600ms] motion-reduce:animate-none sm:flex-row md:top-6 md:right-6">
+    <main className="relative flex h-full flex-col items-center justify-center overflow-hidden px-6 font-display font-medium">
+      <h1 className="w-full max-w-2xl">
+        <Logo className="h-auto w-full overflow-visible" />
+      </h1>
+      <div className="animate-fade-in [animation-delay:1600ms] motion-reduce:animate-none">
+        <p className="mt-8 text-center text-3xl font-medium tracking-tight md:text-5xl">
+          Every step, <Accent>together</Accent>.
+        </p>
+      </div>
+      <nav className="absolute inset-x-0 bottom-8 flex animate-fade-in flex-col-reverse items-center justify-center gap-3 [animation-delay:1600ms] motion-reduce:animate-none sm:flex-row sm:gap-4 md:bottom-12">
         <Link
           to="/assess"
+          data-boop="button"
+          data-say="assess"
           className="rounded-full border-2 border-tide px-6 py-3 text-base font-medium text-ink transition hover:bg-tide-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide"
         >
           Assess My Performance
         </Link>
         <Link
           to="/live"
+          data-boop="button"
+          data-say="live"
           className="rounded-full border-2 border-frost bg-frost px-6 py-3 text-base font-medium text-ink transition hover:border-ink hover:bg-ink hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide"
         >
           Let's Step Together
         </Link>
       </nav>
-      <h1 className="w-full max-w-2xl">
-        <Logo className="h-auto w-full overflow-visible" />
-      </h1>
-      <div className="animate-fade-in [animation-delay:1600ms] motion-reduce:animate-none">
-        <p className="mt-8 text-center text-3xl font-semibold tracking-tight md:text-5xl">
-          Every step, <Accent>together</Accent>.
-        </p>
-      </div>
+      <Mascot />
     </main>
   );
+}
+
+// ---------------------------------------------------------------------------
+// Melissa has the run of the page: she leaps in a couple of seconds after it loads, then hops
+// about, points at things, plays with the letters and buttons, shows off her moves, and says
+// something in her speech bubble now and then (no voice here: nobody has pressed anything yet).
+// ---------------------------------------------------------------------------
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const rand = (a: number, b: number) => a + Math.random() * (b - a);
+const pick = <T,>(list: readonly T[]) => list[Math.floor(Math.random() * list.length)];
+
+const MOVES: MelissaMove[] = ['wave', 'cheer', 'squat', 'balance', 'heel-raise', 'side-step', 'march', 'weight-shift', 'stretch', 'step-up', 'nod', 'think', 'peek'];
+const LINES = {
+  hello: ["Hi! I'm Melissa.", 'Oh, hello! I was just warming up.', "Hi there! I'm Melissa, your walking coach."],
+  idle: [
+    'Every step, together.',
+    'Thirty seconds of walking is all I need.',
+    'One leg, great balance.',
+    'I never skip leg day. Well. Leg.',
+    'Ready when you are!',
+    'A little stretch never hurts.',
+    "I'll be right beside you the whole way.",
+  ],
+  letter: ['Boing!', 'I like this one.', 'Nice and sturdy.', 'Do you think it minds?', 'Look at it go!'],
+  leg: ["Now that's a good-looking leg.", 'We could be twins!', 'Great alignment on this one.'],
+  word: ['Together. My favourite word.', 'Together is better.'],
+  live: ['Press this one and we can walk together.', "This one's my favourite button.", 'Come on, let us step together!'],
+  assess: ['Got a video of your walk? This one is for you.', "I'll take a look at any walk you bring me."],
+};
+
+/** an element's box on the page */
+const boxOf = (el: Element): PageRect => {
+  const b = el.getBoundingClientRect();
+  return { x: b.left, y: b.top, w: b.width, h: b.height };
+};
+
+/** the thing she has just prodded reacts: letters hop, the leg swings, buttons and words wobble */
+function boop(el: Element) {
+  const kind = (el as HTMLElement).dataset.boop;
+  const ease = 'cubic-bezier(0.34, 1.56, 0.64, 1)';
+  if (kind === 'letter')
+    el.animate(
+      [{ transform: 'translateY(0) scale(1, 1)' }, { transform: 'translateY(0) scale(1.08, 0.86)', offset: 0.18 }, { transform: 'translateY(-70px) scale(0.95, 1.08)', offset: 0.5 }, { transform: 'translateY(0) scale(1.06, 0.9)', offset: 0.82 }, { transform: 'translateY(0) scale(1, 1)' }],
+      { duration: 720, easing: 'ease-out' },
+    );
+  else if (kind === 'leg') el.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(-9deg)' }, { transform: 'rotate(6deg)' }, { transform: 'rotate(-3deg)' }, { transform: 'rotate(0deg)' }], { duration: 1100, easing: 'ease-in-out' });
+  else el.animate([{ transform: 'scale(1) rotate(0deg)' }, { transform: 'scale(1.12) rotate(-4deg)' }, { transform: 'scale(0.96) rotate(3deg)' }, { transform: 'scale(1.04) rotate(-1deg)' }, { transform: 'scale(1) rotate(0deg)' }], { duration: 700, easing: ease });
+}
+
+const viewport = (): PageRect => ({ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight });
+
+function Mascot() {
+  const melissa = useRef<MelissaHandle>(null);
+  // she waits off the left edge of the page, then leaps in
+  const [zone, setZone] = useState<PageRect | null>(null);
+
+  useEffect(() => {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    let alive = true;
+    const wait = async (ms: number) => {
+      await sleep(ms);
+      if (!alive) throw new Error('left');
+    };
+
+    /** go and prod something on the page, and say a word about it now and then */
+    const play = async (m: MelissaHandle, el: Element) => {
+      const spot = { x: 0, y: 0 };
+      m.pointAt(
+        () => {
+          const b = el.getBoundingClientRect();
+          spot.x = b.left + b.width / 2;
+          spot.y = b.top + b.height * 0.45;
+          return spot;
+        },
+        // she keeps off the whole wordmark (or row of buttons, or line) and reaches in with her hand
+        { avoid: () => boxOf(el.closest('svg, nav, p') ?? el) },
+      );
+      await wait(rand(2600, 3400));
+      boop(el);
+      const kind = (el as HTMLElement).dataset.say ?? (el as HTMLElement).dataset.boop ?? 'letter';
+      if (Math.random() < 0.6) void m.speak(pick(LINES[kind as keyof typeof LINES] ?? LINES.letter));
+      await wait(900);
+      boop(el);
+      await wait(rand(900, 1500));
+      m.pointAt(null);
+    };
+
+    const show = async () => {
+      await wait(2300);
+      const full = viewport();
+      setZone({ x: -420, y: 0, w: 400, h: full.h });
+      await wait(120);
+      const m = melissa.current;
+      if (!m) return;
+      m.setMuted(true);
+      m.setIdle(false);
+      await m.setZone(full, { hop: true });
+      setZone(full);
+      void m.perform('wave', 1500);
+      await m.speak(pick(LINES.hello));
+      await wait(500);
+
+      // a shuffled round of things to do, again and again, never the same twice running
+      let last = '';
+      for (;;) {
+        const round = ['thing', 'move', 'thing', 'say', 'move', 'thing', 'roam', 'move'].sort(() => Math.random() - 0.5);
+        for (const what of round) {
+          if (what === last && what !== 'thing') continue;
+          last = what;
+          const things = [...document.querySelectorAll('[data-boop]')];
+          const area = viewport();
+          if (what === 'thing' && things.length) await play(m, pick(things));
+          else if (what === 'move') {
+            await m.goTo(rand(area.w * 0.08, area.w * 0.92), rand(area.h * 0.45, area.h * 0.96));
+            if (!alive) return;
+            await m.perform(pick(MOVES));
+          } else if (what === 'roam') await m.goTo(rand(area.w * 0.08, area.w * 0.92), rand(area.h * 0.4, area.h * 0.96));
+          else if (what === 'say') await m.speak(pick(LINES.idle));
+          await wait(rand(350, 1100));
+        }
+      }
+    };
+    void show().catch(() => {});
+
+    const onResize = () => setZone((z) => (z && z.x >= 0 ? viewport() : z));
+    window.addEventListener('resize', onResize);
+    return () => {
+      alive = false;
+      window.removeEventListener('resize', onResize);
+    };
+  }, []);
+
+  return zone && <Melissa ref={melissa} zone={zone} />;
 }

@@ -1,7 +1,18 @@
 @import 'tailwindcss';
 
+/* Inter Medium (SIL Open Font License), Latin subset: stands in for SF Pro Display where that is not installed */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/Inter-Medium.woff2') format('woff2');
+}
+
 @theme {
   --font-sans: 'proxima-nova', ui-sans-serif, system-ui, sans-serif;
+  /* the landing page: SF Pro Display on Apple devices, Inter everywhere else */
+  --font-display: 'SF Pro Display', -apple-system, BlinkMacSystemFont, 'Inter', ui-sans-serif, system-ui, sans-serif;
   
   --color-ink: #2e3440;        /* nord0: primary text, headings */
   --color-ink-soft: #4c566a;   /* nord3: secondary text */
