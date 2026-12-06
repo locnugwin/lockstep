@@ -115,11 +115,14 @@ export default function LiveDemoPage() {
   const home = useRect(homeRef);
   const column = useRect(columnRef);
   const simRect = useRect(simRef);
-  /** the cameras fold away once the walk is over */
-  const review = stage === 'wrap' || stage === 'debrief' || stage === 'done';
+
+
+  const [recording, setRecording] = useState<Recording | null>(null);
+  // The cameras fold away once the walk is over and its recording is in: setting up the replay
+  // takes a moment of the page's attention, and the fold should not stutter through it.
+  const review = (stage === 'wrap' && recording !== null) || stage === 'debrief' || stage === 'done';
   // two squares side by side, but never so tall that the 3D view is squeezed out
   const camRow = Math.max(0, Math.min((column.w - 12) / 2, column.h * 0.54));
-
   const [where, setWhere] = useState<'home' | 'sim'>('home');
   const [plan, setPlan] = useState<{ title: string; exercises: PlanCard[] } | null>(null);
   const [panelIn, setPanelIn] = useState(false);
@@ -215,7 +218,6 @@ export default function LiveDemoPage() {
   }, [thumbs.phase, say]);
 
   // ---------- the debrief: steps arrive one at a time, she plays each on Next ----------
-  const [recording, setRecording] = useState<Recording | null>(null);
   const steps = useRef<DebriefStep[]>([]);
   const streamOver = useRef(false);
   const stream = useRef<AbortController | null>(null);
@@ -251,7 +253,8 @@ export default function LiveDemoPage() {
         x1 = Math.max(x1, p.x);
         y1 = Math.max(y1, p.y);
       }
-    return x0 === Infinity ? null : { x: x0 - 46, y: y0 - 40, w: x1 - x0 + 92, h: y1 - y0 + 70 };
+    // (a slim margin: she keeps her own distance, and a fat box leaves her no room on either side)
+    return x0 === Infinity ? null : { x: x0 - 16, y: y0 - 40, w: x1 - x0 + 32, h: y1 - y0 + 70 };
   }, []);
 
   const playStep = useCallback(
