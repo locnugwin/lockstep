@@ -43,6 +43,7 @@ export const DEMO_USER_ID = 'demo-user';
 const DEMO_PROFILE: Profile = {
   userId: DEMO_USER_ID,
   firstName: 'Loc',
+  saidAs: 'Lock',
   amputationLevel: 'rotationplasty',
   prostheticSide: 'left',
   prosthesis: 'Rotationplasty prosthesis with a foot shell and thigh cuff',

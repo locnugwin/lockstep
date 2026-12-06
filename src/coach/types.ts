@@ -84,6 +84,8 @@ export type Side = 'left' | 'right';
 export type Profile = {
   userId: string;
   firstName: string;
+  /** how the first name sounds, spelled so a text-to-speech voice gets it right ("Lock" for Loc) */
+  saidAs?: string;
   /** drives knee tracking, which playbook readings apply, and the coach's framing (see pose/limb) */
   amputationLevel: AmputationLevel;
   /** side-specific feedback is hidden while this is null */
