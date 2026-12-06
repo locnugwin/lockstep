@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { drawPose as draw } from '@/pose/drawPose'
 import { usePoseEstimator, type PoseModel } from '@/pose/usePoseLandmarker'
 import { analyzeVideo } from '@/pose/analyzeVideo'
-import { cleanupClip, type CleanupStats, type RawFrame } from '@/pose/cleanup'
+import type { CleanupStats, RawFrame } from '@/pose/cleanup'
+import { buildRecording } from '@/pose/recording'
 import { LandmarkSmoother } from '@/pose/oneEuro'
 import { SpikeGuard } from '@/pose/spikeGuard'
-import { drawPose as draw } from '@/pose/drawPose'
-import { LEG, SIDE_COLORS, kneeFlexion, type Point, type PoseFrame, type Recording } from '@/pose/landmarks'
+import { LEG, SIDE_COLORS, kneeFlexion, type Point, type Recording } from '@/pose/landmarks'
 import { DEFAULT_TAPE, TapeTracker, type MarkerHit, type TapedLegs, type TapeSettings } from '@/pose/tapeMarkers'
 
 const MAX_RECORD_SECONDS = 120
@@ -70,7 +71,9 @@ export default function PoseTracker({ onRecording }: Props) {
   // Mutable loop state kept out of React to avoid re-rendering every frame.
   const loop = useRef({
     lastTs: 0,
-    frames: [] as PoseFrame[],
+    /** raw (spike-guarded, unsmoothed) frames of the current webcam recording */
+    frames: [] as RawFrame[],
+    recMeta: { aspect: 16 / 9, lifted: false, knee: undefined as 'left' | 'right' | undefined },
     recStart: 0,
     recording: false,
     fpsCount: 0,
@@ -160,9 +163,14 @@ export default function PoseTracker({ onRecording }: Props) {
     setRecording(false)
     const frames = L.frames
     L.frames = []
-    if (frames.length > 5) {
-      onRecording({ frames, duration: frames[frames.length - 1].t, createdAt: Date.now() })
-    }
+    // same clean-up as "Analyze whole clip": trims the walk-up/walk-away to the camera,
+    // repairs glitches, keeps a consistent facing through turns
+    const { recording: rec } = buildRecording(frames, {
+      aspect: L.recMeta.aspect,
+      lifted: L.recMeta.lifted,
+      prostheticKnee: L.recMeta.knee,
+    })
+    if (rec) onRecording(rec)
   }, [onRecording])
 
   const startRecording = () => {
@@ -170,6 +178,11 @@ export default function PoseTracker({ onRecording }: Props) {
     if (!video) return
     const L = loop.current
     L.frames = []
+    L.recMeta = {
+      aspect: video.videoWidth / Math.max(1, video.videoHeight),
+      lifted: model.status === 'ready' && !!model.estimator.toWorld,
+      knee: aboveKnee === 'none' ? undefined : aboveKnee,
+    }
     L.recStart = video.currentTime
     L.recording = true
     setRecSeconds(0)
@@ -213,8 +226,10 @@ export default function PoseTracker({ onRecording }: Props) {
       L.lastTs = lastTimestampMs
       if (abort.signal.aborted) return
       // RTMPose rarely mixes up left/right; MediaPipe often does in side views
-      const { frames: clean, stats } = cleanupClip(raw, W / H, {
-        labelTrust: model.model === 'rtmpose' ? 0.3 : 0.002,
+      // clean-up + 3-D lift with hindsight (see buildRecording)
+      const { clean, stats, recording: rec } = buildRecording(raw, {
+        aspect: W / H,
+        lifted: !!model.estimator.toWorld,
         prostheticKnee: aboveKnee === 'none' ? undefined : aboveKnee,
       })
       const a: Analysis = { raw, clean, stats, fps: ANALYSIS_FPS }
@@ -222,14 +237,7 @@ export default function PoseTracker({ onRecording }: Props) {
       setAnalysis(a)
       // Dev hook for automated evaluation scripts.
       if (import.meta.env.DEV) (window as unknown as { __locstepAnalysis?: Analysis }).__locstepAnalysis = a
-      const rec = clean.filter((f) => f.world).map((f) => ({ t: f.t, world: toPoints(f) }))
-      if (rec.length > 5)
-        onRecording({
-          frames: rec,
-          duration: rec[rec.length - 1].t,
-          createdAt: Date.now(),
-          prostheticSide: aboveKnee === 'none' ? undefined : aboveKnee,
-        })
+      if (rec) onRecording(rec)
       video.currentTime = 0
       video.play().catch(() => {})
     } finally {
@@ -359,7 +367,8 @@ export default function PoseTracker({ onRecording }: Props) {
         if (L.recording) {
           const t = tSec - L.recStart
           const last = L.frames[L.frames.length - 1]
-          if (t >= 0 && (!last || t > last.t)) L.frames.push({ t, world })
+          const toLm = (p: { x: number; y: number; z: number; visibility?: number }) => ({ x: p.x, y: p.y, z: p.z, visibility: p.visibility ?? 1 })
+          if (t >= 0 && (!last || t > last.t)) L.frames.push({ t, img: rawImg.map(toLm), world: rawW.map(toLm) })
           if (t > MAX_RECORD_SECONDS) finishRecording()
         }
       }

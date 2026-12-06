@@ -80,8 +80,8 @@ export class RtmPose {
   readonly backend: string
   private poseCanvas = new OffscreenCanvas(POSE_W, POSE_H)
   private poseCtx = this.poseCanvas.getContext('2d', { willReadFrequently: true })!
-  private lastBox: Box | null = null
-  private framesSinceDet = Infinity
+  /** per-stream tracking state (one per camera, so two live cameras can share the models) */
+  private tracks = new Map<string, { lastBox: Box | null; framesSinceDet: number }>()
   /** run the detector at least every N frames (in between, follow the last pose's box) */
   detEvery = 10
   /** the last inference started, so release() never frees a session mid-run */
@@ -103,6 +103,15 @@ export class RtmPose {
   }
 
   static async create(detector: RtmDetector = 'm', onProgress?: (msg: string) => void): Promise<RtmPose> {
+    const detModel = RTM_MODELS.det[detector]
+    // The models are not in git. A missing file comes back from the dev server as the app's
+    // index.html (HTTP 200), which onnxruntime reports as a cryptic parse error: check first.
+    for (const url of [detModel.url, RTM_MODELS.pose]) {
+      const res = await fetch(url, { method: 'HEAD' }).catch(() => null)
+      const type = res?.headers.get('content-type') ?? ''
+      if (!res?.ok || type.includes('text/html'))
+        throw new Error(`RTMPose model file ${url} is missing. Run "npm run models" (or "npm install"), then reload.`)
+    }
     const tryEP = async (ep: 'webgpu' | 'wasm') => {
       onProgress?.(`Loading RTMPose (${ep})…`)
       const opts: ort.InferenceSession.SessionOptions = { executionProviders: [ep], graphOptimizationLevel: 'all' }
@@ -127,8 +136,13 @@ export class RtmPose {
   }
 
   reset() {
-    this.lastBox = null
-    this.framesSinceDet = Infinity
+    this.tracks.clear()
+  }
+
+  private trackState(stream: string) {
+    let st = this.tracks.get(stream)
+    if (!st) this.tracks.set(stream, (st = { lastBox: null, framesSinceDet: Infinity }))
+    return st
   }
 
   /** Offline analysis: run the (accurate) detector on every frame instead of following the last pose. */
@@ -156,24 +170,26 @@ export class RtmPose {
     return p
   }
 
-  estimate(source: CanvasImageSource, W: number, H: number): Promise<Estimate | null> {
+  /** @param stream which camera this frame is from (tracking state is kept per stream) */
+  estimate(source: CanvasImageSource, W: number, H: number, stream = 'main'): Promise<Estimate | null> {
     if (this.released) return Promise.resolve(null)
-    return this.track(this.estimateOne(source, W, H))
+    return this.track(this.estimateOne(source, W, H, stream))
   }
 
-  private async estimateOne(source: CanvasImageSource, W: number, H: number): Promise<Estimate | null> {
+  private async estimateOne(source: CanvasImageSource, W: number, H: number, stream: string): Promise<Estimate | null> {
+    const st = this.trackState(stream)
     // 1. person box: detector every few frames (or when lost), else follow last pose
-    let box = this.lastBox
-    if (!box || this.framesSinceDet >= this.detEvery) {
+    let box = st.lastBox
+    if (!box || st.framesSinceDet >= this.detEvery) {
       const boxes = await this.detect(source, W, H)
-      this.framesSinceDet = 0
-      box = this.pickSubject(boxes)
+      st.framesSinceDet = 0
+      box = this.pickSubject(boxes, st.lastBox)
       if (!box) {
-        this.lastBox = null
+        st.lastBox = null
         return null
       }
     } else {
-      this.framesSinceDet++
+      st.framesSinceDet++
     }
 
     // 2. pose inside the (padded, aspect-fixed) box
@@ -191,9 +207,9 @@ export class RtmPose {
       const y2 = Math.max(...ys)
       const padX = (x2 - x1) * 0.1
       const padY = (y2 - y1) * 0.1
-      this.lastBox = [x1 - padX, y1 - padY, x2 + padX, y2 + padY]
+      st.lastBox = [x1 - padX, y1 - padY, x2 + padX, y2 + padY]
     } else {
-      this.lastBox = null
+      st.lastBox = null
     }
     return { img, box }
   }
@@ -233,14 +249,14 @@ export class RtmPose {
 
   // ---------------------------------------------------------------------------
 
-  private pickSubject(boxes: Box[]): Box | null {
+  private pickSubject(boxes: Box[], lastBox: Box | null): Box | null {
     if (boxes.length === 0) return null
-    if (this.lastBox) {
+    if (lastBox) {
       // same person as before: highest overlap with where they were
       let best = boxes[0]
       let bestIou = -1
       for (const b of boxes) {
-        const v = iou(b, this.lastBox)
+        const v = iou(b, lastBox)
         if (v > bestIou) {
           bestIou = v
           best = b
@@ -399,26 +415,59 @@ function nms(boxes: Box[], scores: number[], thr: number): Box[] {
 
 /**
  * RTMPose is 2-D. For the 3-D replay, lift to a skeleton in metres: hip-centred, y down
- * (MediaPipe convention), scaled so the torso is ~0.5 m.
- *  - side view (hips overlap in the image): image x is the walking direction; the legs are
- *    given their hip-width separation in depth.
- *  - frontal view (hips far apart in the image): image x is already left/right, so the
- *    made-up depth separation is faded out.
+ * (MediaPipe convention), scaled so the torso is ~0.5 m, subject's left at +z.
+ *  - side view (hips overlap in the image): image x is the walking direction (times `facing`,
+ *    so the skeleton always walks "forward" whichever way the person crosses the frame); the
+ *    legs get their hip-width separation in depth.
+ *  - front/back view (hips far apart in the image): image x is left/right, so it goes to z.
+ *  In between (turning round) the two blend smoothly instead of snapping.
  */
-export function liftToWorld(img: Lm[], aspect: number): Lm[] {
+export function liftToWorld(img: Lm[], aspect: number, facing: 1 | -1 = 1): Lm[] {
   const ux = (p: Lm) => p.x * aspect
   const hip = { x: (ux(img[23]) + ux(img[24])) / 2, y: (img[23].y + img[24].y) / 2 }
   const sh = { x: (ux(img[11]) + ux(img[12])) / 2, y: (img[11].y + img[12].y) / 2 }
   const torso = Math.max(1e-3, Math.hypot(sh.x - hip.x, sh.y - hip.y))
   const m = 0.5 / torso
   const hipWidth = Math.abs(ux(img[23]) - ux(img[24])) / torso // ~0.1 side view, ~0.5+ frontal
-  const depth = 1 - Math.min(1, Math.max(0, (hipWidth - 0.2) / 0.25))
+  const frontal = Math.min(1, Math.max(0, (hipWidth - 0.2) / 0.25))
+  const lateralSign = Math.sign(img[23].x - img[24].x) || 1 // makes the left hip +z in a front/back view
   const leftIds = new Set([11, 13, 15, 23, 25, 27, 29, 31])
   const rightIds = new Set([12, 14, 16, 24, 26, 28, 30, 32])
-  return img.map((p, i) => ({
-    x: (ux(p) - hip.x) * m,
-    y: (p.y - hip.y) * m,
-    z: depth * (leftIds.has(i) ? (i <= 16 ? 0.17 : 0.09) : rightIds.has(i) ? (i <= 16 ? -0.17 : -0.09) : 0),
-    visibility: p.visibility,
-  }))
+  return img.map((p, i) => {
+    const dx = (ux(p) - hip.x) * m
+    const offset = leftIds.has(i) ? (i <= 16 ? 0.17 : 0.09) : rightIds.has(i) ? (i <= 16 ? -0.17 : -0.09) : 0
+    return {
+      x: facing * (1 - frontal) * dx,
+      y: (p.y - hip.y) * m,
+      z: frontal * lateralSign * dx + (1 - frontal) * offset,
+      visibility: p.visibility,
+    }
+  })
+}
+
+/**
+ * Lift a whole clip. Which way the person faces (toes ahead of heels) is decided with
+ * hindsight and smoothed, so it only flips on a real turn, not on a noisy foot.
+ */
+export function liftClip(imgs: (Lm[] | null)[], aspect: number): (Lm[] | null)[] {
+  const raw = imgs.map((p) => {
+    if (!p) return NaN
+    const d = (p[31].x + p[32].x - p[29].x - p[30].x) * aspect
+    const torso = Math.hypot((p[11].x + p[12].x - p[23].x - p[24].x) * aspect, p[11].y + p[12].y - p[23].y - p[24].y) / 2
+    return Math.abs(d) > 0.05 * torso ? Math.sign(d) : NaN
+  })
+  const half = 10
+  const facing = raw.map((_, i) => {
+    let s = 0
+    for (let k = Math.max(0, i - half); k <= Math.min(raw.length - 1, i + half); k++) if (!Number.isNaN(raw[k])) s += raw[k]
+    return s
+  })
+  // carry the last decided direction through undecided stretches (e.g. facing the camera)
+  let cur: 1 | -1 = 1
+  const firstDecided = facing.find((v) => v !== 0)
+  if (firstDecided) cur = firstDecided > 0 ? 1 : -1
+  return imgs.map((p, i) => {
+    if (facing[i] !== 0) cur = facing[i] > 0 ? 1 : -1
+    return p ? liftToWorld(p, aspect, cur) : null
+  })
 }

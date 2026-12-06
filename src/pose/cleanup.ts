@@ -473,7 +473,8 @@ function gaussian(x: Float64Array, sigma: number): Float64Array {
 }
 
 /** Enforce each leg's median thigh/shin length on world landmarks (directions kept). */
-function rigidBones(frames: RawFrame[]): RawFrame[] {
+/** Constant thigh/shin lengths in world space (median over the clip), keeping each bone's direction. */
+export function rigidBones(frames: RawFrame[]): RawFrame[] {
   const med = (v: number[]) => (v.length ? v.sort((a, b) => a - b)[v.length >> 1] : 0)
   const d = (a: Lm, b: Lm) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
   for (const side of ['left', 'right'] as const) {
