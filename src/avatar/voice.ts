@@ -1,8 +1,10 @@
 /**
  * The coach's voice in the browser: asks the coach server (POST /coach/speak, which calls
- * ElevenLabs) for a line of speech, plays it, and reports how loud it is right now so the
- * avatar's mouth and hands can move with it.
+ * ElevenLabs) for a line of speech in the voice set up in the developer settings, plays
+ * it, and reports how loud it is right now so the avatar's mouth and hands can move with it.
  */
+
+import { speechRequest } from './voiceConfig';
 
 export type Voice = {
   /**
@@ -60,7 +62,7 @@ export function createVoice(): Voice {
       const res = await fetch('/coach/speak', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify(speechRequest(text)),
         signal: mine.signal,
       });
       if (!res.ok) {

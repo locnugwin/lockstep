@@ -13,7 +13,8 @@ import { elevenlabs } from './elevenlabs';
  *   POST /coach/sessions                analyse a captured walk  { recording } → { sessionId, session }
  *   GET  /coach/sessions/:id            recording, analysis, steps and debrief (if made)
  *   POST /coach/sessions/:id/debrief    the coach's debrief (cached; ?fresh=1 to redo)
- *   POST /coach/speak                   a line of the coach's speech  { text } → MP3 audio (ElevenLabs)
+ *   POST /coach/speak                   a line of the coach's speech  { text, voiceId?, modelId?, voiceSettings? } → MP3 audio (ElevenLabs)
+ *   GET  /coach/voice                   the default voice and model
  * The debrief takes the coach ~30–60 s, so it starts as soon as a session is saved and the
  * debrief request just waits for it.
  * One demo user for now; analysis always uses the stored profile's limb, not the client's.
@@ -30,6 +31,19 @@ const recordingSchema = z.object({
 // Flash is the low-latency model: a short line comes back in well under a second.
 const VOICE_ID = process.env.ELEVENLABS_VOICE_ID ?? 'TMYsyMESG0dSanUpS1g6';
 const VOICE_MODEL = process.env.ELEVENLABS_MODEL_ID ?? 'eleven_flash_v2_5';
+
+// A line to speak. The voice, model and tuning are optional overrides, set from the
+// developer settings on /live (press "s"); without them the defaults above apply.
+const unit = z.number().min(0).max(1);
+const speechSchema = z.object({
+  text: z.string().trim().min(1).max(600),
+  voiceId: z.string().regex(/^[A-Za-z0-9]{8,40}$/).optional(),
+  modelId: z.string().regex(/^[a-z0-9_.]{3,60}$/).optional(),
+  voiceSettings: z
+    .object({ stability: unit, similarityBoost: unit, style: unit, speed: z.number().min(0.5).max(2), useSpeakerBoost: z.boolean() })
+    .partial()
+    .optional(),
+});
 
 const inFlight = new Map<string, Promise<Debrief>>();
 
@@ -97,21 +111,33 @@ export const coachRoutes = [
     },
   }),
 
+  registerApiRoute('/coach/voice', {
+    method: 'GET',
+    handler: async (c) => c.json({ voiceId: VOICE_ID, modelId: VOICE_MODEL }),
+  }),
+
   registerApiRoute('/coach/speak', {
     method: 'POST',
     handler: async (c) => {
-      const body = z.object({ text: z.string().trim().min(1).max(600) }).safeParse(await c.req.json().catch(() => null));
-      if (!body.success) return c.json({ error: 'Expected { text } of 1 to 600 characters' }, 400);
+      const body = speechSchema.safeParse(await c.req.json().catch(() => null));
+      if (!body.success) {
+        const where = body.error.issues[0]?.path.join('.') || 'body';
+        return c.json({ error: `Expected { text } of 1 to 600 characters, plus optional voice options (problem: ${where})` }, 400);
+      }
+      const { text, voiceId, modelId, voiceSettings } = body.data;
       try {
         const audio = await elevenlabs.textToSpeech.stream(
-          VOICE_ID,
-          { text: body.data.text, modelId: VOICE_MODEL, outputFormat: 'mp3_44100_128' },
+          voiceId ?? VOICE_ID,
+          { text, modelId: modelId ?? VOICE_MODEL, voiceSettings, outputFormat: 'mp3_44100_128' },
           { abortSignal: c.req.raw.signal },
         );
         return new Response(audio, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' } });
       } catch (e) {
         c.get('mastra').getLogger().error(`Speech failed: ${e}`);
-        return c.json({ error: `Speech failed: ${e instanceof Error ? e.message : e}` }, 502);
+        // ElevenLabs explains itself in the response body (unknown voice, bad setting for the model, quota)
+        const detail = (e as { body?: { detail?: { message?: unknown } | string } }).body?.detail;
+        const why = typeof detail === 'string' ? detail : typeof detail?.message === 'string' ? detail.message : e instanceof Error ? e.message : String(e);
+        return c.json({ error: `ElevenLabs: ${why}` }, 502);
       }
     },
   }),
