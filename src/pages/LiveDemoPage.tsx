@@ -57,6 +57,18 @@ const SWING_OUT_CALLS = 2;
 const SWING_OUT_GAP_S = 6;
 /** once she has finished a step of the debrief, how long before it moves on by itself */
 const AUTO_NEXT_MS = 3000;
+/**
+ * The judges' demo: the review goes over swing-outs only, no knee buckle (the live callouts are
+ * unchanged). A hidden switch: the backtick key (`) flips it, and it is kept across reloads.
+ */
+const FOCUS_KEY = 'locstep.reviewFocus';
+const reviewFocus = (): 'all' | 'swing-outs' => {
+  try {
+    return localStorage.getItem(FOCUS_KEY) === 'swing-outs' ? 'swing-outs' : 'all';
+  } catch {
+    return 'all';
+  }
+};
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 const pick = <T,>(list: T[], n: number) => list[n % list.length];
@@ -154,10 +166,23 @@ export default function LiveDemoPage() {
   const [muted, setMuted] = useState(false);
   const mutedRef = useRef(false);
   const talking = useRef(0);
+  /** her worried line being said ("Whoa, careful!"), until it has been */
+  const worry = useRef<Promise<unknown> | null>(null);
   const say = useCallback(async (text: string, tone?: 'worry') => {
+    // she never cuts off her own worried line: anything else waits until it has been said
+    // (at most a few seconds, in case the voice hangs)
+    if (tone !== 'worry' && worry.current) await Promise.race([worry.current, sleep(9000)]);
     talking.current++;
+    const said = melissa.current?.speak(text, tone ? { tone } : undefined) ?? Promise.resolve();
+    if (tone === 'worry') {
+      const mine = said.catch(() => {});
+      worry.current = mine;
+      void mine.then(() => {
+        if (worry.current === mine) worry.current = null;
+      });
+    }
     try {
-      await melissa.current?.speak(text, tone ? { tone } : undefined);
+      await said;
     } finally {
       talking.current--;
     }
@@ -276,6 +301,8 @@ export default function LiveDemoPage() {
   const [shown, setShown] = useState<DebriefStep | null>(null);
   /** she has finished the step she is on: Next appears, and the debrief moves on by itself soon after */
   const [stepDone, setStepDone] = useState(false);
+  /** the furthest step of the debrief shown so far: one gone back to doesn't move on by itself */
+  const [furthest, setFurthest] = useState(-1);
   const [party, setParty] = useState(false);
 
   /** the sound of the plan panel being dragged in */
@@ -342,10 +369,18 @@ export default function LiveDemoPage() {
       s?.setFlare(null);
       s?.setCompare(false);
       setActive(null);
+      setParty(false);
+      setFurthest((f) => Math.max(f, i));
       // moving on mid-drag must not leave the plan half off the screen, or an exercise unticked
       if (step.kind !== 'plan') dockPanel();
-      const before = steps.current[i - 1];
-      if (before?.kind === 'exercise') setDoneCards((d) => (d.includes(before.index) ? d : [...d, before.index]));
+      // back before the plan (Back): it goes away again, and comes back in with its step
+      const planAt = steps.current.findIndex((x) => x.kind === 'plan');
+      if (planAt < 0 || i < planAt) {
+        setPlan(null);
+        setPanelIn(false);
+      }
+      // the exercises ticked off are the ones shown before this step (forward or back)
+      else if (i > planAt) setDoneCards(steps.current.slice(planAt + 1, i).flatMap((x) => (x.kind === 'exercise' ? [x.index] : [])));
 
       if (step.kind === 'intro') {
         s?.setView('angle');
@@ -382,7 +417,7 @@ export default function LiveDemoPage() {
         if (step.correction && live()) {
           m.pointAt(null);
           s?.setFlare(null);
-          s?.setCompare(true);
+          s?.setCompare(true, step.correction.moment);
           s?.play([f.t0, f.t1], 0.4);
           setShown({ ...step, title: step.correction.title, stat: null });
           await say(step.correction.say);
@@ -481,12 +516,21 @@ export default function LiveDemoPage() {
     melissa.current?.stop();
     showStep(atRef.current + 1);
   }, [showStep]);
-  // a step that has been said moves on by itself after a moment (Next or Space is still quicker)
+  /** the step before, said and shown again (from the end too) */
+  const back = useCallback(() => {
+    const s = stageRef.current;
+    if ((s !== 'debrief' && s !== 'done') || atRef.current <= 0) return;
+    melissa.current?.stop();
+    if (s === 'done') go('debrief');
+    showStep(atRef.current - 1);
+  }, [showStep, go]);
+  // a step that has been said moves on by itself after a moment (Next or Space is still quicker),
+  // unless it was gone back to: then it waits for Next
   useEffect(() => {
-    if (stage !== 'debrief' || !stepDone) return;
+    if (stage !== 'debrief' || !stepDone || at < furthest) return;
     const id = setTimeout(next, AUTO_NEXT_MS);
     return () => clearTimeout(id);
-  }, [stage, stepDone, at, next]);
+  }, [stage, stepDone, at, furthest, next]);
 
   // ---------- the end of the walk ----------
   const finish = useCallback(async () => {
@@ -506,6 +550,7 @@ export default function LiveDemoPage() {
     streamOver.current = false;
     awaited.current = null;
     atRef.current = -1;
+    setFurthest(-1);
     setAt(-1);
     setStepCount(0);
     setShown(null);
@@ -513,7 +558,7 @@ export default function LiveDemoPage() {
     stream.current?.abort();
     const abort = new AbortController();
     stream.current = abort;
-    streamLiveDebrief(result.recording, { events: moments.current, signal: abort.signal, onLine }).catch((e: unknown) => {
+    streamLiveDebrief(result.recording, { events: moments.current, focus: reviewFocus(), signal: abort.signal, onLine }).catch((e: unknown) => {
       if (!abort.signal.aborted) onLine({ type: 'error', message: e instanceof Error ? e.message : String(e) });
     });
     // while she says "let's look at it together" the cameras fold away and the replay grows
@@ -560,12 +605,14 @@ export default function LiveDemoPage() {
       if (e.kind !== 'lost') moments.current.push(e);
       if (e.kind === 'swing-out') {
         // a word of coaching: not over a worried line, and only now and then
-        if (swingCalls >= SWING_OUT_CALLS || t - lastSwingLine < SWING_OUT_GAP_S || t - lastWorry < 4 || t - lastBuckleLine < BUCKLE_REPEAT_S) return true;
+        if (worry.current || swingCalls >= SWING_OUT_CALLS || t - lastSwingLine < SWING_OUT_GAP_S || t - lastWorry < 4 || t - lastBuckleLine < BUCKLE_REPEAT_S) return true;
         lastSwingLine = t;
         void say(lines.swingOut[swingCalls++ % lines.swingOut.length]);
         for (const d of lines.during) if (d.at > t && d.at < t + 4) saidDuring.current.add(d.at);
         return true;
       }
+      // already saying "careful!": that line is finished, not started over
+      if (worry.current) return true;
       if (e.kind === 'give-way') {
         // a buckle cuts in over anything she's saying (speak() hushes the current line), but
         // not over her own buckle line a moment ago
@@ -609,7 +656,8 @@ export default function LiveDemoPage() {
       for (const d of lines.during) {
         if (t >= d.at && !saidDuring.current.has(d.at)) {
           saidDuring.current.add(d.at);
-          void say(d.text);
+          // (skipped rather than said late when she is busy being worried)
+          if (!worry.current) void say(d.text);
         }
       }
     }, 200);
@@ -664,10 +712,28 @@ export default function LiveDemoPage() {
     [],
   );
 
-  // Space: hello, start without a thumbs up, next step
+  // ` (backtick): the judges' swing-out-only review, on or off (nothing on screen; the console says which)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || e.repeat || (e.target as HTMLElement)?.closest('input, select, textarea')) return;
+      if (e.key !== '`' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement)?.closest('input, select, textarea')) return;
+      const next = reviewFocus() === 'swing-outs' ? 'all' : 'swing-outs';
+      try {
+        localStorage.setItem(FOCUS_KEY, next);
+      } catch {
+        /* private mode: stays as it was */
+      }
+      console.info(`Review focus: ${next}`);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Space or Enter: hello, start without a thumbs up, next step
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // Enter does what Space does (skips the thumbs up), except on a button, where it clicks it
+      const enter = e.key === 'Enter' && !(e.target as HTMLElement)?.closest('button');
+      if ((e.code !== 'Space' && !enter) || e.repeat || (e.target as HTMLElement)?.closest('input, select, textarea')) return;
       const s = stageRef.current;
       if (s === 'idle') void startIntro();
       else if (s === 'intro' || s === 'ready' || s === 'demo') void startCountdown();
@@ -676,9 +742,22 @@ export default function LiveDemoPage() {
       e.preventDefault();
       (document.activeElement as HTMLElement | null)?.blur?.();
     };
+    // ← / →: back and on through the debrief
+    const onArrow = (e: KeyboardEvent) => {
+      if (e.repeat || (e.target as HTMLElement)?.closest('input, select, textarea')) return;
+      if (e.key === 'ArrowLeft') back();
+      else if (e.key === 'ArrowRight' && stageRef.current === 'debrief') next();
+      else return;
+      e.preventDefault();
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [startIntro, startCountdown, next]);
+    window.addEventListener('keydown', onArrow);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onArrow);
+    };
+  }, [startIntro, startCountdown, next, back]);
 
   const onTap = () => {
     const s = stageRef.current;
@@ -762,11 +841,16 @@ export default function LiveDemoPage() {
                   <li key={i} className={`h-1.5 rounded-full transition-all duration-300 ${i === at ? 'w-6 bg-white' : i < at ? 'w-1.5 bg-white/60' : 'w-1.5 bg-white/25'}`} />
                 ))}
               </ol>
+              {at > 0 && (
+                <button onClick={back} aria-label="Back" className="rounded-full bg-white/15 px-4 py-2.5 text-base font-semibold whitespace-nowrap text-white backdrop-blur-md transition hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95">
+                  Back <span className="ml-1 text-xs font-normal text-white/60">←</span>
+                </button>
+              )}
               {stage === 'debrief' ? (
                 stepDone && (
                   <button key={at} onClick={next} className="relative animate-fade-in overflow-hidden rounded-full bg-white px-6 py-2.5 text-base font-semibold whitespace-nowrap text-ink shadow-lg transition [animation-duration:250ms] hover:bg-frost focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95">
                     {/* fills up over the three seconds before it moves on by itself */}
-                    <span aria-hidden className="absolute inset-0 origin-left animate-fill bg-frost/60 motion-reduce:hidden" />
+                    {at >= furthest && <span aria-hidden className="absolute inset-0 origin-left animate-fill bg-frost/60 motion-reduce:hidden" />}
                     <span className="relative">
                       Next <span className="ml-1 text-xs font-normal text-ink-soft">Space</span>
                     </span>

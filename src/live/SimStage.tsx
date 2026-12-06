@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { BodyRig, loadBodyMesh, type BodyMesh, type BodyPalette, type ProstheticLevel } from '@/components/bodyRig';
 import { findFormEvents } from '@/coach/buckles';
 import { correctedRecording } from '@/pose/formCorrection';
+import { phases, type Deviation } from '@/pose/deviations';
+import type { CorrectedMoment } from '@/coach/liveDebriefTypes';
 import { gaitMetrics, type GaitResult } from '@/pose/gaitMetrics';
 import { LEG, LM, type Recording, type Side } from '@/pose/landmarks';
 import { LiveLift, type LivePoseFeed } from '@/pose/liveLift';
@@ -165,6 +167,38 @@ interface Walk {
    * built when first needed (null: built, nothing to correct; undefined: not built yet)
    */
   fixed?: SceneFrame[] | null;
+  /** the form check's findings, and corrected walks made for a moment it didn't flag (by key) */
+  deviations?: Deviation[];
+  fixedFor?: Map<string, SceneFrame[] | null>;
+}
+
+/**
+ * The corrected walk for one moment the review talks about. A buckle the form check didn't flag
+ * (the review made it from a stumble) is corrected in the stance around that moment.
+ */
+function fixedForMoment(w: Walk, m: CorrectedMoment | null | undefined): SceneFrame[] | null {
+  const base = fixedFrames(w);
+  if (!m || m.kind !== 'buckle') return base;
+  const flagged = (w.deviations ?? []).some((d) => d.kind === 'kneeBuckle' && d.side === m.side && m.t >= d.t0 - 0.3 && m.t <= d.t1 + 0.3);
+  if (flagged) return base;
+  const key = `${m.side}:${m.t.toFixed(2)}`;
+  const cache = (w.fixedFor ??= new Map());
+  if (cache.has(key)) return cache.get(key)!;
+  let out: SceneFrame[] | null = base;
+  try {
+    const { stance } = phases(w.rec, w.gait);
+    const mine = stance.filter((p) => p.side === m.side);
+    const ph = mine.find((p) => m.t >= p.t0 && m.t <= p.t1) ?? mine.sort((a, b) => Math.abs((a.t0 + a.t1) / 2 - m.t) - Math.abs((b.t0 + b.t1) / 2 - m.t))[0];
+    if (ph) {
+      const extra = { kind: 'kneeBuckle', side: m.side, t0: ph.t0, t1: ph.t1 } as Deviation;
+      const aboveKnee = w.rec.limb?.level === 'transfemoral' ? (w.rec.limb.side ?? w.prosthetic) : null;
+      out = toSceneFrames(correctedRecording(w.rec, [...(w.deviations ?? []), extra], { aboveKnee }), true, { prosthetic: w.prosthetic, gait: w.gait });
+    }
+  } catch (e) {
+    console.warn('Building the corrected step failed:', e);
+  }
+  cache.set(key, out);
+  return out;
 }
 
 /** the corrected walk: undefined → built now */
@@ -172,6 +206,7 @@ function fixedFrames(w: Walk): SceneFrame[] | null {
   if (w.fixed !== undefined) return w.fixed;
   try {
     const { deviations } = findFormEvents(w.rec);
+    w.deviations = deviations;
     const aboveKnee = w.rec.limb?.level === 'transfemoral' ? (w.rec.limb.side ?? w.prosthetic) : null;
     w.fixed = deviations.length ? toSceneFrames(correctedRecording(w.rec, deviations, { aboveKnee }), true, { prosthetic: w.prosthetic, gait: w.gait }) : null;
   } catch (e) {
@@ -538,6 +573,7 @@ class Sim {
   /** the corrected walk beside the walker's own, when asked for (setCompare) */
   private compareRig: BodyRig | null = null;
   private compare = false;
+  private compareFrames: SceneFrame[] | null = null;
   /** how far the pair is shifted from the walker's own place, eased (camera centres between them) */
   private readonly compareShift = new THREE.Vector3();
   private readonly compareGoal = new THREE.Vector3();
@@ -635,7 +671,7 @@ class Sim {
         this.invalidate();
       },
       setView: (view, side) => this.setView(view, side ?? null, true),
-      setCompare: (on) => this.setCompare(on),
+      setCompare: (on, moment) => this.setCompare(on, moment ?? null),
       project: (part, side) => this.project(part, side),
       time: () => this.clock.t,
       playing: () => this.mode === 'replay' && this.clock.playing,
@@ -806,9 +842,10 @@ class Sim {
   }
 
   /** the corrected walk beside the walker's own (when there is anything to correct) */
-  private setCompare(on: boolean) {
+  private setCompare(on: boolean, moment: CorrectedMoment | null) {
     const w = this.walk;
-    this.compare = on && !!w && !!fixedFrames(w);
+    this.compareFrames = on && w ? fixedForMoment(w, moment) : null;
+    this.compare = !!this.compareFrames;
     // the framing widens to take both bodies
     this.frameBody(true);
     this.invalidate();
@@ -1002,13 +1039,13 @@ class Sim {
       this.prevT = this.drawnT = c.t;
       rig.update(this.ease(p, dt));
     }
-    return this.stepCompare(w, dt) || c.playing || this.blend > 0;
+    return this.stepCompare(dt) || c.playing || this.blend > 0;
   }
 
   /** the corrected body: in step with the walker, COMPARE_GAP to their right on screen; true while it moves */
-  private stepCompare(w: Walk, dt: number): boolean {
+  private stepCompare(dt: number): boolean {
     const rig = this.compareRig;
-    const fixed = this.compare ? (w.fixed ?? null) : null;
+    const fixed = this.compare ? this.compareFrames : null;
     // to the right of the walker as the camera sees them now (the user may orbit)
     this.compareGoal.set(0, 0, 0);
     if (fixed && this.camera) {
