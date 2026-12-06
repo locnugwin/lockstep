@@ -166,6 +166,15 @@ function reshapeSwing(frames: PoseFrame[], ph: Phase, L: Lengths, side: (i: numb
   }
 }
 
+/** how much of a buckle's correction holds through the stance (0-1): in over the first 12 %, out over the last 40 % */
+function holdWeight(u: number): number {
+  const e = (x: number) => {
+    const t = Math.min(1, Math.max(0, x))
+    return t * t * (3 - 2 * t)
+  }
+  return Math.min(e(u / 0.12), e((1 - u) / 0.4))
+}
+
 /** a moving average over ±r samples (shorter at the ends) */
 function smoothed(v: number[], r: number): number[] {
   return v.map((_, i) => {
@@ -189,8 +198,8 @@ const EASE_SIGMA = 2
  * (the leg's knee and foot, frame by frame) is eased in time, so it fades in and out over a few
  * frames and carries none of the frame-to-frame jitter of the measurements it was made from.
  */
-function easeChange(before: PoseFrame[], after: PoseFrame[], side: Side, i0: number, i1: number, L: Lengths) {
-  const joints = [LEG[side].knee, ...FOOT_PTS(side)]
+function easeChange(before: PoseFrame[], after: PoseFrame[], sides: Side[], i0: number, i1: number) {
+  const joints = sides.flatMap((side) => [LEG[side].knee, ...FOOT_PTS(side)])
   const a = Math.max(0, i0 - EASE_PAD)
   const b = Math.min(after.length - 1, i1 + EASE_PAD)
   const R = Math.ceil(EASE_SIGMA * 2.5)
@@ -213,16 +222,19 @@ function easeChange(before: PoseFrame[], after: PoseFrame[], side: Side, i0: num
       }
       w[j] = add(before[i].world[j], d, 1 / tot)
     }
-    // the shin back to its own length: the foot slides along it (the eased knee is kept, since
-    // re-solving a nearly straight knee swings it about)
-    const l = LEG[side]
-    // (the thigh first: the knee and everything below it slide along the thigh)
-    const thigh = sub(w[l.knee], w[l.hip])
-    const fixT = L.thigh[side] / Math.max(1e-6, len(thigh)) - 1
-    if (Number.isFinite(fixT)) for (const j of [l.knee, ...FOOT_PTS(side)]) w[j] = add(w[j], thigh, fixT)
-    const shin = sub(w[l.ankle], w[l.knee])
-    const fix = L.shin[side] / Math.max(1e-6, len(shin)) - 1
-    if (Number.isFinite(fix)) for (const j of FOOT_PTS(side)) w[j] = add(w[j], shin, fix)
+    for (const side of sides) {
+      const l = LEG[side]
+      // the thigh, then the shin, back to their lengths in this frame as tracked (so a frame the
+      // correction didn't touch is left as it was): the knee and foot slide along them (the eased
+      // knee is kept, since re-solving a nearly straight knee swings it about)
+      const was = before[i].world
+      const thigh = sub(w[l.knee], w[l.hip])
+      const fixT = dist(was[l.knee], was[l.hip]) / Math.max(1e-6, len(thigh)) - 1
+      if (Number.isFinite(fixT)) for (const j of [l.knee, ...FOOT_PTS(side)]) w[j] = add(w[j], thigh, fixT)
+      const shin = sub(w[l.ankle], w[l.knee])
+      const fix = dist(was[l.ankle], was[l.knee]) / Math.max(1e-6, len(shin)) - 1
+      if (Number.isFinite(fix)) for (const j of FOOT_PTS(side)) w[j] = add(w[j], shin, fix)
+    }
     out.push({ ...after[i], world: w })
   }
   for (let i = a; i <= b; i++) after[i] = out[i - a]
@@ -254,13 +266,18 @@ export function correctedRecording(rec: Recording, deviations: Deviation[], opts
     const n = Math.max(1, ph.i1 - ph.i0)
     if (dv.kind === 'kneeBuckle') {
       const stiff = opts.aboveKnee === dv.side
+      const before = frames.slice()
       setStanceFlexion(frames, ph, L, (i, cur) => {
         const u = (i - ph.i0) / n
         // safe bend: a prosthetic knee ~4°; a natural one the normal loading response
         // (≤ 15° up to ~30 % of stance), then straightening toward ~7° by midstance
         const cap = stiff ? 4 : u < 0.3 ? 15 : 15 - (8 * Math.min(1, (u - 0.3) / 0.25))
-        return cur - window(u, 0.12) * Math.max(0, cur - cap)
+        // held from the landing, then handed back over the last 40 % of the stance, where a
+        // knee bends anyway to push off (dropped at once, it snapped 20-30° in a frame)
+        return cur - holdWeight(u) * Math.max(0, cur - cap)
       })
+      // both legs: in double support the other foot is moved too
+      easeChange(before, frames, ['left', 'right'], ph.i0, ph.i1)
     } else {
       const before = frames.slice()
       const bulge = smoothed(swingBulge({ ...rec, frames }, ph).values, 2)
@@ -274,7 +291,7 @@ export function correctedRecording(rec: Recording, deviations: Deviation[], opts
         (i) => -window((i - ph.i0) / n, 0.1) * Math.max(0, (bulge[i - ph.i0] ?? 0) - SWING_KEEP),
         (i) => missing * Math.sin(Math.PI * ((i - ph.i0) / n)) ** 1.5,
       )
-      easeChange(before, frames, dv.side, ph.i0, ph.i1, L)
+      easeChange(before, frames, [dv.side], ph.i0, ph.i1)
     }
   }
   return { ...rec, frames, raw: undefined }

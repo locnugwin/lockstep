@@ -143,14 +143,27 @@ export const lines = {
   /** the end of the walk on /live: short, the replay comes up while she says it */
   wrap: (name: string) => `And stop! Lovely work, ${name}. Let's look at it together.`,
   again: "Ready when you are. Give me a thumbs up and we'll go again.",
-  giveWay: 'Whoa, careful! Are you okay? Take a second to get steady before you keep going.',
+  /** a knee buckling: said in turn, a different one each time */
+  giveWay: [
+    'Whoa, careful! Are you okay? Take a second to get steady before you keep going.',
+    'Easy there! That knee gave a little. Steady yourself, then carry on when you feel ready.',
+    "Careful, that knee buckled again. Slow it down, there's no rush.",
+    'Whoa! Take your time. Let that leg settle under you before the next step.',
+  ],
   /** a leg swung out to the side: coaching, not worry (said in turn, a different one each time) */
   swingOut: [
     'I saw that leg swing out to the side. Try to bring it straight through.',
     'That one swung wide. Keep the foot travelling straight ahead.',
     'Swinging out again. Think knee forward, foot straight under you.',
+    'And again, that leg went wide. Bend the knee a little more as it comes through.',
   ],
-  stumble: 'Careful there! Steady yourself first. There is no rush.',
+  /** a stumble: said in turn, a different one each time */
+  stumble: [
+    'Careful there! Steady yourself first. There is no rush.',
+    'Whoa, steady! Get your balance back, then keep going.',
+    'Easy! Find your footing first. Nice and slow.',
+    "Careful! Take a breath and steady yourself. I'm watching.",
+  ],
   lost: "I've lost sight of you. Step back into view when you can.",
   fall: "Are you okay? Stay where you are and take your time. I've stopped the recording.",
   stopped: "No problem, I've stopped. We can try again whenever you're ready.",
