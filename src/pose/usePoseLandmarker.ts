@@ -48,7 +48,7 @@ export interface PoseEstimator {
 }
 
 // WASM version must match the installed @mediapipe/tasks-vision package.
-const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm'
+export const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm'
 const modelUrl = (m: string) =>
   `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${m}/float16/latest/pose_landmarker_${m}.task`
 

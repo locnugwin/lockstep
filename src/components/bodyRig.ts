@@ -43,6 +43,8 @@ export function loadBodyMesh(): Promise<BodyMesh> {
 
 /** Laser colours (two greens so left/right stay distinguishable) and the torso's. */
 export const LASER = { left: '#1fff66', right: '#a6ff1f' } as const
+/** a leg being talked about (e.g. in the debrief) */
+export const HIGHLIGHT = '#ff7a2e'
 const TORSO_COLOR = '#3dd68c'
 const SIDES = ['left', 'right'] as const
 
@@ -413,8 +415,12 @@ export class BodyRig implements RigHandle {
   private readonly parts: RigidPart[] = []
   private readonly disposables: { dispose: () => void }[] = []
 
-  constructor(mesh: BodyMesh, style: BodyStyle, opts: { ghost: boolean; opacity: number; prosthetic: Side | null; level: ProstheticLevel }) {
-    const { ghost, opacity, prosthetic, level } = opts
+  constructor(
+    mesh: BodyMesh,
+    style: BodyStyle,
+    opts: { ghost: boolean; opacity: number; prosthetic: Side | null; level: ProstheticLevel; highlight?: Side | null },
+  ) {
+    const { ghost, opacity, prosthetic, level, highlight = null } = opts
     const src = style === 'laser' ? mesh.mid : mesh.low
     this.rest = new Float32Array(src.p)
     const J = restJoints(mesh)
@@ -431,7 +437,10 @@ export class BodyRig implements RigHandle {
     const n = this.rest.length / 3
     const colors = new Float32Array(n * 3)
     const torso = new THREE.Color(TORSO_COLOR)
-    const legC = { left: new THREE.Color(LASER.left), right: new THREE.Color(LASER.right) }
+    const legC = {
+      left: new THREE.Color(highlight === 'left' ? HIGHLIGHT : LASER.left),
+      right: new THREE.Color(highlight === 'right' ? HIGHLIGHT : LASER.right),
+    }
     const c = new THREE.Color()
     for (let i = 0; i < n; i++) {
       c.copy(torso).lerp(legC[this.skin.side[i]], 1 - this.skin.weights[i * 4])
