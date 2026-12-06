@@ -1,4 +1,5 @@
-import type { CameraStatus, ClinicianReferral, MetricSnapshot, PatientReport, Profile, SafetyDecision } from './types';
+import { DEMO_PLAN, type TrainingPlan } from './plan';
+import type { ClinicianReferral, MetricSnapshot, PatientReport, Profile, SafetyDecision } from './types';
 
 export interface CoachStore {
   // profile
@@ -9,9 +10,8 @@ export interface CoachStore {
   pushSnapshot(sessionId: string, snapshot: MetricSnapshot): Promise<void>;
   snapshotRange(sessionId: string, view?: MetricSnapshot['view']): Promise<{ first?: MetricSnapshot; latest?: MetricSnapshot; count: number }>;
 
-  // camera status
-  setCameraStatus(sessionId: string, status: CameraStatus): Promise<void>;
-  getCameraStatus(sessionId: string): Promise<CameraStatus | undefined>;
+  // training plan
+  getTrainingPlan(userId: string): Promise<TrainingPlan | null>;
 
   // safety event
   setSafetyEvent(sessionId: string, event: (SafetyDecision & { ts: string }) | null): Promise<void>;
@@ -26,15 +26,16 @@ export interface CoachStore {
 
 export const DEMO_USER_ID = 'demo-user';
 
+// the person demoing; care team names are placeholders
 const DEMO_PROFILE: Profile = {
   userId: DEMO_USER_ID,
-  firstName: 'Bob',
-  amputationLevel: 'transfemoral',
-  prostheticSide: null,
-  prosthesis: 'Microprocessor knee with a dynamic-response foot',
+  firstName: 'Loc',
+  amputationLevel: 'rotationplasty',
+  prostheticSide: 'left',
+  prosthesis: 'Rotationplasty prosthesis with a foot shell and thigh cuff',
   assistiveDevice: 'none',
-  therapist: 'Jane Doe, PT',
-  prosthetist: 'John Smith, CPO',
+  therapist: 'Thomas Waller, PT',
+  prosthetist: 'Anton Angeletti, CPO',
 };
 
 class InMemoryCoachStore implements CoachStore {
@@ -42,7 +43,6 @@ class InMemoryCoachStore implements CoachStore {
   private snapshots = new Map<string, MetricSnapshot[]>();
   // first snapshot per session and view
   private firsts = new Map<string, MetricSnapshot>();
-  private cameras = new Map<string, CameraStatus>();
   private safety = new Map<string, SafetyDecision & { ts: string }>();
   private reportList = new Map<string, PatientReport[]>();
   private referralList = new Map<string, ClinicianReferral[]>();
@@ -68,11 +68,8 @@ class InMemoryCoachStore implements CoachStore {
     const first = view ? this.firsts.get(`${sessionId}:${view}`) : latest && this.firsts.get(`${sessionId}:${latest.view}`);
     return { first, latest, count: list.length };
   }
-  async setCameraStatus(sessionId: string, status: CameraStatus) {
-    this.cameras.set(sessionId, status);
-  }
-  async getCameraStatus(sessionId: string) {
-    return this.cameras.get(sessionId);
+  async getTrainingPlan(userId: string) {
+    return userId === DEMO_USER_ID ? structuredClone(DEMO_PLAN) : null;
   }
   async setSafetyEvent(sessionId: string, event: (SafetyDecision & { ts: string }) | null) {
     if (event) this.safety.set(sessionId, event);

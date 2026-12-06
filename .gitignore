@@ -26,3 +26,10 @@ dist-ssr
 .mastra
 # large ONNX models (npm run models)
 public/models/
+
+# local Mastra databases
+*.db
+*.db-shm
+*.db-wal
+*.duckdb
+*.duckdb.wal

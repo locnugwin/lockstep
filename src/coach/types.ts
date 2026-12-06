@@ -76,8 +76,12 @@ export type Side = 'left' | 'right';
 export type Profile = {
   userId: string;
   firstName: string;
-  amputationLevel: 'transfemoral' | 'transtibial' | 'unknown';
-  /** null until the patient confirms it; side-specific feedback waits for this. */
+  /**
+   * rotationplasty: the ankle is turned 180° and works as the knee, so on that side the
+   * "knee" bends by ankle motion (plantarflexion straightens it, dorsiflexion bends it).
+   */
+  amputationLevel: 'transfemoral' | 'transtibial' | 'rotationplasty' | 'unknown';
+  /** side-specific feedback is hidden while this is null */
   prostheticSide: Side | null;
   prosthesis: string | null;
   assistiveDevice: 'none' | 'cane' | 'crutches' | 'walker';
