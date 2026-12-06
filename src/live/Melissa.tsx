@@ -482,7 +482,7 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
               {...(onTap
                 ? { role: 'button', tabIndex: 0, 'aria-label': 'Melissa, your coach', onClick: tap, onKeyDown: key, style: { pointerEvents: 'auto', cursor: 'pointer' } }
                 : { 'aria-hidden': true })}
-              className="outline-offset-8 outline-tide focus-visible:outline-2"
+              className="outline-none"
             >
               <g data-av="tilt">
                 <g data-av="upper">
