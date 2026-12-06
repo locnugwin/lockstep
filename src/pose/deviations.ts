@@ -83,8 +83,21 @@ const BUCKLE_PROSTHETIC_DEG = 15
 /** and the bend must come on under load (rise after heel strike), not be how it landed */
 const BUCKLE_MIN_RISE = 8
 /** a step that lands with the knee already bent this much is stepping down or stopping, not a
- * knee giving way (real buckles landed at 16-23° and gave way after; a stop landed at 39°) */
+ * knee giving way (real buckles landed at 16-23° and gave way after; a stop landed at 39°),
+ * unless it then sinks deep (below) */
 const BUCKLE_MAX_AT_STRIKE = 32
+/**
+ * Deep: the loaded knee bent this far past the limit and past the leg's own usual bend counts
+ * however it landed. Buckles acted out hard (a stumble onto the leg) land already bent at 40-60°,
+ * and the heel strike is often seen late, so the bend shows no rise after it.
+ */
+const BUCKLE_DEEP_EXTRA = 15
+/**
+ * and only once the walking has carried on this long (s) past that stance: coming to a stop
+ * looks just like one (a stop on a normal walk: 53° landing at 39°, against acted buckles' 58°
+ * at 40°), but the walk ends right after it. Live, this holds a deep buckle back about a second.
+ */
+const BUCKLE_DEEP_AFTER_S = 1.2
 /** bent this much more than the same person's other leg typically bends (asymmetry) */
 const BUCKLE_VS_OTHER = 10
 /** and past this leg's own usual bend (its 35th-percentile step, so the person's habitual knee
@@ -169,8 +182,10 @@ export function phases(rec: Recording, gait: GaitResult): { stance: Phase[]; swi
   const swing: Phase[] = []
   // steps into and out of a turn, and the first step from standing, are transitions (knees
   // bend more, feet step wide), not the walking pattern being checked
-  const inTurn = (a: number, b: number) =>
-    a < gait.start + FIRST_STEP_S || gait.turns.some((tr) => a < tr.t1 + TRANSITION_S && b > tr.t0 - TRANSITION_S)
+  const inTurn = (a: number, b: number) => gait.turns.some((tr) => a < tr.t1 + TRANSITION_S && b > tr.t0 - TRANSITION_S)
+  // (the first swing from standing is still checked for swinging out: only a clear one, 13 cm
+  // or more, is reported, and first steps on normal walks came to 12 at most)
+  const firstStep = (a: number) => a < gait.start + FIRST_STEP_S
   const unreliable = (i0: number, i1: number) => {
     let n = 0
     for (let i = i0; i <= i1; i++) if (F[i].lowConfidence) n++
@@ -185,7 +200,7 @@ export function phases(rec: Recording, gait: GaitResult): { stance: Phase[]; swi
       const i0 = idxAt(F, a.t)
       const i1 = idxAt(F, b.t)
       if (i1 - i0 < 3 || inTurn(a.t, b.t) || unreliable(i0, i1)) continue
-      if (a.kind === 'heelStrike' && b.kind === 'toeOff' && d >= STANCE_S[0] && d <= STANCE_S[1]) stance.push({ side, t0: a.t, t1: b.t, i0, i1 })
+      if (a.kind === 'heelStrike' && b.kind === 'toeOff' && d >= STANCE_S[0] && d <= STANCE_S[1] && !firstStep(a.t)) stance.push({ side, t0: a.t, t1: b.t, i0, i1 })
       if (a.kind === 'toeOff' && b.kind === 'heelStrike' && d >= SWING_S[0] && d <= SWING_S[1]) swing.push({ side, t0: a.t, t1: b.t, i0, i1 })
     }
   }
@@ -355,7 +370,8 @@ export function detectDeviations(rec: Recording, gait: GaitResult, opts: Deviati
       // other leg does; or still bent at midstance, not straightening as a loaded knee should
       const pastNorm = m.peak > limit && rise > BUCKLE_MIN_RISE && vsOther > BUCKLE_VS_OTHER && m.peak - ownPeak > BUCKLE_VS_OWN_PEAK
       const noRecovery = m.mid > limit && m.mid > m.peak - 4 && rise > BUCKLE_MIN_RISE && m.mid - ownMid > BUCKLE_VS_OWN_MID
-      if ((!pastNorm && !noRecovery) || m.atStrike > BUCKLE_MAX_AT_STRIKE) continue
+      const deep = m.peak > limit + BUCKLE_DEEP_EXTRA && m.peak - ownPeak > BUCKLE_DEEP_EXTRA && m.phase.t1 <= gait.end - BUCKLE_DEEP_AFTER_S
+      if (!deep && ((!pastNorm && !noRecovery) || m.atStrike > BUCKLE_MAX_AT_STRIKE)) continue
       flagged++
       const marked = m.peak > Math.max(limit, ownPeak) + BUCKLE_MARKED_EXTRA || m.sink > Math.max(0.04, 2 * typicalSink)
       items.push({

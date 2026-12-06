@@ -301,7 +301,7 @@ export interface AnchorInput {
   session: SessionAnalysis;
   /** what the safety watch noticed live during the capture */
   events?: SafetyEvent[];
-  /** 'swing-outs': the review goes over swing-outs only, no knee buckle (the judges' demo) */
+  /** 'swing-outs': the review goes over swing-outs only, no knee buckle (mode 2) */
   focus?: ReviewFocus;
 }
 
@@ -398,7 +398,7 @@ export function pickAnchors({ gait: g, session, events = [], focus = 'all' }: An
   // ---- one knee buckle at most, so the review stays on it: the worst one; with none, the stumble
   // that looks most like one (the knee that bent furthest past its usual as it took weight). The
   // stumbles themselves were dealt with live, and are not gone over again. With the review on
-  // swing-outs only (the judges' demo), there is neither.
+  // swing-outs only (mode 2), there is neither.
   const buckle = focus === 'swing-outs' ? null : worstBuckle();
   if (buckle) {
     const w = buckle;

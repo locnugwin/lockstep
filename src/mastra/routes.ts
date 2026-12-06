@@ -63,7 +63,7 @@ const safetyEventSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('fall'), t: time }),
   z.object({ kind: z.literal('lost'), t: time }),
 ]);
-// focus 'swing-outs': the review leaves knee buckles out (the judges' demo)
+// focus 'swing-outs': the review leaves knee buckles out (mode 2)
 const liveDebriefSchema = z.object({ recording: recordingSchema, events: z.array(safetyEventSchema).max(50).optional(), focus: z.enum(['all', 'swing-outs']).optional() });
 
 // The live debrief has to keep talking: if the model has not finished a step this soon after

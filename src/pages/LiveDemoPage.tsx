@@ -53,12 +53,12 @@ const BUCKLE_REPEAT_S = 3;
  * Swing-outs are coaching, not a scare: called out at most this many times a walk, this far
  * apart (s), and never over a worried line. Every one is still kept for the review.
  */
-const SWING_OUT_CALLS = 2;
+const SWING_OUT_CALLS = 3;
 const SWING_OUT_GAP_S = 6;
 /** once she has finished a step of the debrief, how long before it moves on by itself */
 const AUTO_NEXT_MS = 3000;
 /**
- * The judges' demo: the review goes over swing-outs only, no knee buckle (the live callouts are
+ * Mode 2: the review goes over swing-outs only, no knee buckle (the live callouts are
  * unchanged). A hidden switch: the backtick key (`) flips it, and it is kept across reloads.
  */
 const FOCUS_KEY = 'locstep.reviewFocus';
@@ -303,6 +303,8 @@ export default function LiveDemoPage() {
   const [stepDone, setStepDone] = useState(false);
   /** the furthest step of the debrief shown so far: one gone back to doesn't move on by itself */
   const [furthest, setFurthest] = useState(-1);
+  /** where each set of live lines is up to: the next one said is a different one, walk after walk */
+  const lineTurn = useRef({ swing: 0, buckle: 0, stumble: 0 });
   const [party, setParty] = useState(false);
 
   /** the sound of the plan panel being dragged in */
@@ -588,12 +590,16 @@ export default function LiveDemoPage() {
     let lastBuckleCheck = 0;
     let lastWorry = -99;
     let lastBuckleLine = -99;
-    let swingCalls = 0;
+    let swingCalls = 0; // this walk's swing-out callouts (the lines themselves rotate across walks)
     let lastSwingLine = -99;
     let over = false;
     // the buckle and swing-out lines are said the moment they're needed: have the voice ready
-    melissa.current?.prefetch(lines.giveWay);
-    for (const l of lines.swingOut.slice(0, SWING_OUT_CALLS)) melissa.current?.prefetch(l);
+    const turn = lineTurn.current;
+    for (let k = 0; k < 2; k++) {
+      melissa.current?.prefetch(pick(lines.giveWay, turn.buckle + k));
+      melissa.current?.prefetch(pick(lines.stumble, turn.stumble + k));
+    }
+    for (let k = 0; k < SWING_OUT_CALLS; k++) melissa.current?.prefetch(pick(lines.swingOut, turn.swing + k));
     /** react to one safety event; false when the walk is over (a fall) */
     const react = (e: SafetyEvent, t: number) => {
       if (e.kind === 'fall') {
@@ -610,7 +616,8 @@ export default function LiveDemoPage() {
         // a word of coaching: not over a worried line, and only now and then
         if (worry.current || swingCalls >= SWING_OUT_CALLS || t - lastSwingLine < SWING_OUT_GAP_S || t - lastWorry < 4 || t - lastBuckleLine < BUCKLE_REPEAT_S) return true;
         lastSwingLine = t;
-        void say(lines.swingOut[swingCalls++ % lines.swingOut.length]);
+        swingCalls++;
+        void say(pick(lines.swingOut, lineTurn.current.swing++));
         for (const d of during) if (d.at > t && d.at < t + 4) saidDuring.current.add(d.at);
         return true;
       }
@@ -626,7 +633,8 @@ export default function LiveDemoPage() {
         return true;
       }
       lastWorry = t;
-      void say(e.kind === 'lost' ? lines.lost : e.kind === 'give-way' ? lines.giveWay : lines.stumble, 'worry');
+      // a different line each time (buckles and stumbles each in turn)
+      void say(e.kind === 'lost' ? lines.lost : e.kind === 'give-way' ? pick(lines.giveWay, lineTurn.current.buckle++) : pick(lines.stumble, lineTurn.current.stumble++), 'worry');
       // a worried word takes the place of the next bit of encouragement
       for (const d of during) if (d.at > t && d.at < t + 5) saidDuring.current.add(d.at);
       return true;
@@ -715,7 +723,7 @@ export default function LiveDemoPage() {
     [],
   );
 
-  // ` (backtick): the judges' swing-out-only review, on or off (nothing on screen; the console says which)
+  // ` (backtick): mode 2, the swing-out-only review, on or off (nothing on screen; the console says which)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== '`' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement)?.closest('input, select, textarea')) return;
@@ -725,7 +733,7 @@ export default function LiveDemoPage() {
       } catch {
         /* private mode: stays as it was */
       }
-      console.info(`Review focus: ${next}`);
+      console.info(`Mode 2 (swing-out-only review): ${next === 'swing-outs' ? 'on' : 'off'}`);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

@@ -38,13 +38,34 @@ ort.env.wasm.wasmPaths = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ort.env
 const WASM_THREADS = globalThis.crossOriginIsolated ? Math.min(8, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2))) : 1
 ort.env.wasm.numThreads = WASM_THREADS
 
+/**
+ * Which pose model: the stock RTMPose-m, or our copy of it lightly fine-tuned on the ProGait
+ * amputee gait videos (same network and file layout, only the weights nudged; held-out amputee:
+ * knee 87.8 -> 97.3%, foot 86.8 -> 93.0% within 0.2 shin). Open any page with ?pose=ft to switch
+ * to it, ?pose=orig to switch back; the choice is remembered (localStorage), and takes effect
+ * as the page loads.
+ */
+const POSE_KEY = 'locstep.poseModel'
+function fineTuned(): boolean {
+  try {
+    const asked = new URLSearchParams(location.search).get('pose')
+    if (asked === 'ft' || asked === 'orig') {
+      localStorage.setItem(POSE_KEY, asked)
+      console.info(`Pose model: ${asked === 'ft' ? 'fine-tuned (ProGait)' : 'original'}`)
+    }
+    return localStorage.getItem(POSE_KEY) === 'ft'
+  } catch {
+    return false // no page (a worker): the original
+  }
+}
+
 export const RTM_MODELS = {
   /** person detectors (NMS baked in); m is far better at separating a patient from a helper */
   det: {
     m: { url: '/models/yolox_m_humanart.onnx', size: 640 },
     tiny: { url: '/models/yolox_tiny_humanart.onnx', size: 416 },
   },
-  pose: '/models/rtmpose-m_halpe26.onnx',
+  pose: fineTuned() ? '/models/rtmpose-m_halpe26_progait-ft.onnx' : '/models/rtmpose-m_halpe26.onnx',
 }
 export type RtmDetector = keyof typeof RTM_MODELS.det
 

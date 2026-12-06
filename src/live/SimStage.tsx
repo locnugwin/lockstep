@@ -173,24 +173,35 @@ interface Walk {
 }
 
 /**
- * The corrected walk for one moment the review talks about. A buckle the form check didn't flag
- * (the review made it from a stumble) is corrected in the stance around that moment.
+ * The corrected walk for one moment the review talks about. A buckle or swing-out the form check
+ * didn't flag (the review made it from a stumble, or from what the live check saw) is corrected
+ * in the stance or swing around that moment.
  */
 function fixedForMoment(w: Walk, m: CorrectedMoment | null | undefined): SceneFrame[] | null {
   const base = fixedFrames(w);
-  if (!m || m.kind !== 'buckle') return base;
-  const flagged = (w.deviations ?? []).some((d) => d.kind === 'kneeBuckle' && d.side === m.side && m.t >= d.t0 - 0.3 && m.t <= d.t1 + 0.3);
+  if (!m) return base;
+  const kind = m.kind === 'buckle' ? 'kneeBuckle' : 'circumduction';
+  const flagged = (w.deviations ?? []).some((d) => d.kind === kind && d.side === m.side && m.t >= d.t0 - 0.3 && m.t <= d.t1 + 0.3);
   if (flagged) return base;
-  const key = `${m.side}:${m.t.toFixed(2)}`;
+  const key = `${m.kind}:${m.side}:${m.t.toFixed(2)}`;
   const cache = (w.fixedFor ??= new Map());
   if (cache.has(key)) return cache.get(key)!;
   let out: SceneFrame[] | null = base;
   try {
-    const { stance } = phases(w.rec, w.gait);
-    const mine = stance.filter((p) => p.side === m.side);
-    const ph = mine.find((p) => m.t >= p.t0 && m.t <= p.t1) ?? mine.sort((a, b) => Math.abs((a.t0 + a.t1) / 2 - m.t) - Math.abs((b.t0 + b.t1) / 2 - m.t))[0];
-    if (ph) {
-      const extra = { kind: 'kneeBuckle', side: m.side, t0: ph.t0, t1: ph.t1 } as Deviation;
+    const { stance, swing } = phases(w.rec, w.gait);
+    const mine = (m.kind === 'buckle' ? stance : swing).filter((p) => p.side === m.side);
+    // the step it happened in: from the foot's own lift-off and landing around it when it has
+    // them (a step the form check left out, e.g. the first from standing), else the nearest
+    // checked one, else the half second around the moment (seen live before any walking was)
+    const [lift, land] = m.kind === 'buckle' ? (['heelStrike', 'toeOff'] as const) : (['toeOff', 'heelStrike'] as const);
+    const ev = w.gait.events.filter((e) => e.side === m.side);
+    const a = ev.filter((e) => e.kind === lift && e.t <= m.t + 0.1).pop();
+    const b = a && ev.find((e) => e.kind === land && e.t > a.t);
+    const own = a && b && b.t - a.t < 1.5 && m.t <= b.t + 0.1 ? { side: m.side, t0: a.t, t1: b.t } : null;
+    const near = mine.find((p) => m.t >= p.t0 && m.t <= p.t1) ?? mine.sort((x, y) => Math.abs((x.t0 + x.t1) / 2 - m.t) - Math.abs((y.t0 + y.t1) / 2 - m.t))[0];
+    const ph = own ?? (near && Math.abs((near.t0 + near.t1) / 2 - m.t) < 1 ? near : { side: m.side, t0: Math.max(0, m.t - 0.3), t1: m.t + 0.3 });
+    {
+      const extra = { kind, side: m.side, t0: ph.t0, t1: ph.t1 } as Deviation;
       const aboveKnee = w.rec.limb?.level === 'transfemoral' ? (w.rec.limb.side ?? w.prosthetic) : null;
       out = toSceneFrames(correctedRecording(w.rec, [...(w.deviations ?? []), extra], { aboveKnee }), true, { prosthetic: w.prosthetic, gait: w.gait });
     }
