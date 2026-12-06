@@ -1,0 +1,25 @@
+[Unit]
+Description=Lockstep coaching API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=lockstep
+Group=lockstep
+WorkingDirectory=/var/lib/lockstep
+StateDirectory=lockstep
+StateDirectoryMode=0700
+EnvironmentFile=/etc/lockstep/production.env
+Environment=NODE_ENV=production MASTRA_HOST=127.0.0.1 PORT=4111
+Environment=COACH_DATA_DIR=/var/lib/lockstep/sessions
+ExecStart=/usr/bin/env node /srv/lockstep/current/.mastra/output/index.mjs
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
