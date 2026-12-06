@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
-import { BackButton } from '@/components/BackButton';
+import { Link } from 'react-router';
 import { DevSettings } from '@/components/DevSettings';
 import { getProfile, streamLiveDebrief } from '@/coach/client';
 import { CAPTURE_SECONDS, COUNTDOWN_SECONDS, SafetyWatch, checkPosition, lines, type SafetyEvent } from '@/coach/liveCoach';
@@ -44,11 +44,12 @@ const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => r
 const pick = <T,>(list: T[], n: number) => list[n % list.length];
 
 /** an element's place on the page, kept up to date as the layout moves */
-function useRect(ref: RefObject<HTMLElement | null>): PageRect {
+function useRect(ref: RefObject<HTMLElement | null>, hold = false): PageRect {
   const [rect, setRect] = useState<PageRect>({ x: 0, y: 0, w: 0, h: 0 });
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    // held: keep the last place it was seen in (e.g. while it is folded away)
+    if (!el || hold) return;
     const read = () => {
       const b = el.getBoundingClientRect();
       setRect((r) => (r.x === b.left && r.y === b.top && r.w === b.width && r.h === b.height ? r : { x: b.left, y: b.top, w: b.width, h: b.height }));
@@ -61,7 +62,7 @@ function useRect(ref: RefObject<HTMLElement | null>): PageRect {
       watch.disconnect();
       window.removeEventListener('resize', read);
     };
-  }, [ref]);
+  }, [ref, hold]);
   return rect;
 }
 
@@ -114,7 +115,6 @@ export default function LiveDemoPage() {
   const columnRef = useRef<HTMLDivElement>(null);
   const simRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const home = useRect(homeRef);
   const column = useRect(columnRef);
   const simRect = useRect(simRef);
 
@@ -123,8 +123,10 @@ export default function LiveDemoPage() {
   // The cameras fold away once the walk is over and its recording is in: setting up the replay
   // takes a moment of the page's attention, and the fold should not stutter through it.
   const review = (stage === 'wrap' && recording !== null) || stage === 'debrief' || stage === 'done';
-  // two squares side by side, but never so tall that the 3D view is squeezed out
-  const camRow = Math.max(0, Math.min((column.w - 12) / 2, column.h * 0.54));
+  // Her panel folds away with the cameras; until she has hopped out of it she stays where it was.
+  const home = useRect(homeRef, review);
+  // the cameras take a little more than half the height, the 3D view the rest
+  const camRow = Math.max(0, column.h * 0.55);
   const [where, setWhere] = useState<'home' | 'sim'>('home');
   const [plan, setPlan] = useState<{ title: string; exercises: PlanCard[] } | null>(null);
   const [panelIn, setPanelIn] = useState(false);
@@ -511,7 +513,11 @@ export default function LiveDemoPage() {
     setActive(null);
     setShown(null);
     setRecording(null);
+    const id = run.current;
     go('ready');
+    // her panel and the cameras unfold first, so she has somewhere to land
+    await sleep(780);
+    if (run.current !== id) return;
     const box = rectOf(homeRef.current);
     if (box) await melissa.current?.setZone(homeZone(box), { hop: true });
     setWhere('home');
@@ -555,30 +561,40 @@ export default function LiveDemoPage() {
   const point = shown?.kind === 'point' ? shown : null;
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden md:flex-row">
-      {/* Melissa's side of the page: only background. She is drawn on a layer above everything. */}
-      <div ref={homeRef} className="h-[32%] shrink-0 md:h-full md:w-1/3" />
+    <div className="relative flex h-full flex-col overflow-hidden bg-[#f7f5f1] p-3 md:flex-row md:p-5">
+      {/* Melissa's panel. She is drawn on a layer above the page and roams this space; the panel
+          folds away when the replay takes over the whole screen. */}
+      <div
+        ref={homeRef}
+        aria-hidden
+        className={`shrink-0 overflow-hidden rounded-3xl transition-[width,height,margin,opacity] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+          review ? 'h-0 opacity-0 md:h-full md:w-0' : 'mb-3 h-[32%] opacity-100 md:mr-5 md:mb-0 md:h-full md:w-[32%]'
+        }`}
+        style={{
+          background:
+            'radial-gradient(circle at 50% 54%, rgba(255,255,255,0.6) 0, rgba(255,255,255,0) 58%), repeating-radial-gradient(circle at 50% 54%, rgba(94,129,172,0.07) 0 1.5px, transparent 1.5px 96px), linear-gradient(180deg, #dce9f9, #d2e2f6)',
+        }}
+      />
 
-      <div className="flex min-h-0 min-w-0 flex-1 p-3 md:p-5 md:pl-0">
-       {/* (measured without the padding, so the camera tiles come out square) */}
+      <div className="flex min-h-0 min-w-0 flex-1">
        <div ref={columnRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* the two cameras: fold away when the walk is over */}
         <div
-          className={`relative flex shrink-0 justify-center gap-3 transition-[height,opacity,margin] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${review ? 'pointer-events-none opacity-0' : 'mb-3 opacity-100'}`}
+          className={`relative flex shrink-0 gap-3 transition-[height,opacity,margin] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none md:gap-5 ${review ? 'pointer-events-none opacity-0' : 'mb-3 opacity-100 md:mb-5'}`}
           style={{ height: review ? 0 : camRow }}
           aria-hidden={review}
         >
-          <CameraTile index={0} cam={cams.cams[0]} videoRef={cams.videoRefs[0]} overlayRef={cams.overlayRefs[0]} className="h-full" />
-          <CameraTile index={1} cam={cams.cams[1]} videoRef={cams.videoRefs[1]} overlayRef={cams.overlayRefs[1]} className="h-full" />
+          <CameraTile index={0} cam={cams.cams[0]} videoRef={cams.videoRefs[0]} overlayRef={cams.overlayRefs[0]} className="h-full min-w-0 flex-1" />
+          <CameraTile index={1} cam={cams.cams[1]} videoRef={cams.videoRefs[1]} overlayRef={cams.overlayRefs[1]} className="h-full min-w-0 flex-1" />
           <CameraOverlay stage={stage} count={count} elapsed={elapsed} checking={thumbs.phase === 'checking'} onStop={stopWalk} />
         </div>
 
         {/* the 3D body: live under the cameras, then the replay she talks over */}
-        <div ref={simRef} className="relative min-h-0 flex-1 overflow-hidden rounded-3xl bg-[#030806]">
+        <div ref={simRef} className="relative min-h-0 flex-1 overflow-hidden rounded-3xl bg-ink">
           <SimStage ref={sim} mode={review && recording ? 'replay' : 'live'} feed={cams.feed} recording={recording} prosthetic={prosthetic} level={level} className="absolute inset-0" />
 
           {point && stage === 'debrief' && (
-            <div key={at} className="pointer-events-none absolute top-4 left-4 flex max-w-[calc(100%-2rem)] animate-rise-in items-center gap-3 overflow-hidden rounded-2xl whitespace-nowrap bg-white/10 px-4 py-2.5 text-white backdrop-blur-md [animation-duration:400ms]">
+            <div key={at} className="pointer-events-none absolute top-4 left-1/2 flex max-w-[calc(100%-22rem)] -translate-x-1/2 animate-rise-in items-center gap-3 overflow-hidden rounded-2xl whitespace-nowrap bg-white/10 px-4 py-2.5 text-white backdrop-blur-md [animation-duration:400ms]">
               <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${point.tone === 'positive' ? 'bg-emerald-400' : point.focus.flare === 2 ? 'bg-red-500' : 'bg-orange-400'}`} />
               <span className="text-sm font-semibold">{point.title}</span>
               {point.stat && (
@@ -637,18 +653,27 @@ export default function LiveDemoPage() {
         </div>
       )}
 
-      {home.w > 0 && <Melissa ref={melissa} zone={zone} onTap={onTap} hint={stage === 'idle' ? 'Tap Melissa to say hello' : null} />}
+      {(home.w > 0 || review) && <Melissa ref={melissa} zone={zone} onTap={onTap} hint={stage === 'idle' ? 'Tap Melissa to say hello' : null} />}
 
-      <div className="absolute top-3 left-3 z-40 flex items-center gap-2 md:top-5 md:left-5">
-        <BackButton />
+      <div className="absolute top-6 left-6 z-40 flex items-center gap-2.5 md:top-9 md:left-9">
+        <Link to="/" aria-label="Back to home" className={PILL}>
+          <svg viewBox="0 0 20 20" className="size-4" fill="none" aria-hidden>
+            <path d="M12.5 4.5 7 10l5.5 5.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          Home
+        </Link>
         <button
           onClick={() => {
             melissa.current?.setMuted(!muted);
             setMuted(!muted);
           }}
           aria-pressed={muted}
-          className="rounded-full border-2 border-tide bg-canvas px-4 py-2 text-sm font-medium text-ink transition hover:bg-tide-soft"
+          className={PILL}
         >
+          <svg viewBox="0 0 20 20" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M3.5 8v4h3l4 3.5v-11L6.5 8z" fill="currentColor" />
+            {muted ? <path d="m13.5 8 4 4m0-4-4 4" /> : <path d="M13.5 7.5a3.5 3.5 0 0 1 0 5M15.5 5.5a6.5 6.5 0 0 1 0 9" />}
+          </svg>
           {muted ? 'Unmute' : 'Mute'}
         </button>
       </div>
@@ -660,6 +685,9 @@ export default function LiveDemoPage() {
 }
 
 // ---------- pieces ----------
+
+const PILL =
+  'inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-medium text-ink shadow-[0_2px_10px_rgba(46,52,64,0.12)] transition hover:bg-tide-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide active:scale-95';
 
 const clock = (t: number) => `0:${String(Math.floor(t)).padStart(2, '0')}`;
 

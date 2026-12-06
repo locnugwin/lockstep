@@ -1,6 +1,5 @@
 import type { RefObject } from 'react';
 import type { CamState } from './types';
-import { pictureOnly } from './useLiveCams';
 
 type CameraTileProps = {
   cam: CamState;
@@ -12,17 +11,15 @@ type CameraTileProps = {
 };
 
 /**
- * One camera of /live as a rounded square: the feed (mirrored, cropped to fill) with the
- * tracked skeleton drawn over it by useLiveCams, and a small badge saying which camera it is.
- * There is nothing to press: cameras start, and come back, on their own.
+ * One camera of /live as a rounded tile (the page gives it its size): the feed (mirrored, cropped
+ * to fill) with the tracked skeleton drawn over it by useLiveCams. Nothing is written on it and
+ * there is nothing to press: cameras start, and come back, on their own.
  */
 export function CameraTile({ cam, videoRef, overlayRef, index, className = '' }: CameraTileProps) {
   const live = cam.status === 'live';
-  // a stand-in picture (no phone connected) is not tracked, so "no one in view" would be noise
-  const tracked = live && !pictureOnly(cam.label);
   const name = `Camera ${index + 1}`;
   return (
-    <figure aria-label={live ? `${name}: ${cam.label}` : name} className={`relative m-0 aspect-square overflow-hidden rounded-3xl bg-ink ${className}`}>
+    <figure aria-label={live ? `${name}: ${cam.label}` : name} className={`relative m-0 overflow-hidden rounded-3xl bg-ink ${className}`}>
       {/* mirrored, like looking in a mirror; the skeleton is mirrored with it. The canvas has the
           video's shape, so `object-cover` crops both the same way and the dots stay on the body. */}
       <div className="absolute inset-0 -scale-x-100">
@@ -41,12 +38,6 @@ export function CameraTile({ cam, videoRef, overlayRef, index, className = '' }:
         </div>
       )}
 
-      {live && (
-        <figcaption className="absolute left-2 top-2 flex max-w-[calc(100%-1rem)] items-center gap-1.5 rounded-full bg-ink/70 px-2 py-0.5 text-[11px] font-medium text-white/90 backdrop-blur-sm">
-          {tracked && <span className={`size-1.5 shrink-0 rounded-full ${cam.detected ? 'bg-emerald-400' : 'bg-amber-300'}`} />}
-          <span className="truncate">{cam.detected || !tracked ? cam.label : `${cam.label} · No one in view`}</span>
-        </figcaption>
-      )}
     </figure>
   );
 }
