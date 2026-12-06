@@ -5,6 +5,8 @@ import type { PoseEstimator } from './usePoseLandmarker'
 export interface AnalyzeOptions {
   /** analysis rate; frames are sampled at exactly 1/fps intervals */
   fps: number
+  /** only the first this many seconds of the clip (default: all of it) */
+  maxSeconds?: number
   /** must be greater than any timestamp previously given to this estimator (ms) */
   startTimestampMs: number
   signal?: AbortSignal
@@ -72,8 +74,11 @@ export async function analyzeVideo(
   }
 }
 
+/** frames to analyse: the whole clip, or its first `maxSeconds` */
+const frameCount = (video: HTMLVideoElement, opts: AnalyzeOptions) => Math.max(1, Math.floor(Math.min(video.duration, opts.maxSeconds ?? Infinity) * opts.fps))
+
 async function runSingle(video: HTMLVideoElement, estimator: PoseEstimator, opts: AnalyzeOptions) {
-  const total = Math.max(1, Math.floor(video.duration * opts.fps))
+  const total = frameCount(video, opts)
   const frames: RawFrame[] = []
   let ts = opts.startTimestampMs
   for (let i = 0; i < total; i++) {
@@ -96,7 +101,7 @@ async function runSingle(video: HTMLVideoElement, estimator: PoseEstimator, opts
 }
 
 async function runMulti(video: HTMLVideoElement, estimator: PoseEstimator, opts: AnalyzeOptions) {
-  const total = Math.max(1, Math.floor(video.duration * opts.fps))
+  const total = frameCount(video, opts)
   const cands: Candidate[][] = []
   for (let i = 0; i < total; i++) {
     if (opts.signal?.aborted) break
