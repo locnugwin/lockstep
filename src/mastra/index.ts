@@ -9,12 +9,13 @@ import { debriefWorkflow } from './workflows/debrief-workflow';
 import { coachAgent } from './agents/coach-agent';
 import { gestureAgent } from './agents/gesture-agent';
 import { debriefAgent } from './agents/debrief-agent';
+import { videoCheckAgent } from './agents/video-check-agent';
 import { coachRoutes } from './routes';
 
 
 export const mastra = new Mastra({
   workflows: { debriefWorkflow },
-  agents: { coachAgent, gestureAgent, debriefAgent },
+  agents: { coachAgent, gestureAgent, debriefAgent, videoCheckAgent },
   server: {
     apiRoutes: coachRoutes,
     // a 30 s capture is ~1 MB of landmarks; leave room for longer ones (and thumbs-up photos)

@@ -4,7 +4,7 @@ import type { AmputationLevel, Limb } from '../pose/limb';
 import { median, otherSide, type GaitAnalysis, type Step } from './gait';
 import { limbBriefing } from './limbs';
 import type { SafetyEvent } from './liveCoach';
-import type { BodyPart, DebriefFocus, DebriefSide, DebriefStep, ExerciseMove, PlanCard } from './liveDebriefTypes';
+import type { BodyPart, CorrectedMoment, DebriefFocus, DebriefSide, DebriefStep, ExerciseMove, PlanCard } from './liveDebriefTypes';
 import type { Exercise, TrainingPlan } from './plan';
 import type { SessionAnalysis } from './session';
 import type { MetricKey } from './types';
@@ -275,6 +275,8 @@ type Draft = Omit<Anchor, 'id' | 't0' | 't1' | 'must' | 'hardware' | 'pause' | '
 
 /** praise keeps this far (s) from a knee giving way or a stumble: nobody is "nice and steady" a second after tripping */
 const CLEAR_S = 3;
+/** and its replay never comes within this (s) of one, or of a swing-out */
+const PRAISE_GAP_S = 0.5;
 
 const r0 = (v: number) => Math.round(v);
 const r1 = (v: number) => Math.round(v * 10) / 10;
@@ -299,13 +301,24 @@ export interface AnchorInput {
   session: SessionAnalysis;
   /** what the safety watch noticed live during the capture */
   events?: SafetyEvent[];
+  /** 'swing-outs': the review goes over swing-outs only, no knee buckle (the judges' demo) */
+  focus?: ReviewFocus;
+  /**
+   * Seconds to add to the recording's clock when saying when something happened: an uploaded
+   * video's recording starts where the walker was first seen, not at 0:00 of the video.
+   */
+  timeOffset?: number;
 }
+
+export type ReviewFocus = 'all' | 'swing-outs';
 
 /**
  * Notable moments of this walk, in time order (ids a1, a2, ...). Always at least five, even
  * for a clean walk or a poor capture: the extremes are picked, however mild they are.
  */
-export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anchor[] {
+export function pickAnchors({ gait: g, session, events = [], focus = 'all', timeOffset = 0 }: AnchorInput): Anchor[] {
+  /** "about twelve seconds in", on the clock the person watches (the video's, for an upload) */
+  const sayAt = (at: number) => secondsIn(at + timeOffset);
   const limb = session.limb;
   const P = limb?.side ?? null;
   const { t, knee, trunkForward, trunkLateral } = g.series;
@@ -325,8 +338,14 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
     if ((e.kind === 'stumble' || e.kind === 'fall') && e.t >= 0 && e.t <= D && !stumbles.some((s) => Math.abs(s.t - e.t) < 1.5))
       stumbles.push({ t: e.t, trunkDeg: e.kind === 'stumble' ? e.trunkDeg : null });
   const scares = [...giveWays.map((w) => w.t), ...stumbles.map((s) => s.t)];
-  /** the stretch [a, b] is well away from every scare */
-  const clear = (a: number, b: number) => scares.every((x) => b < x - CLEAR_S || a > x + CLEAR_S);
+  // a leg swinging out to the side (a swing-out, circumduction), from the analysis plus what the live watch caught
+  const swingOuts: { t: number; side: Side; cm: number }[] = g.swingOuts.map((o) => ({ ...o }));
+  for (const e of events)
+    if (e.kind === 'swing-out' && e.t >= 0 && e.t <= D && !swingOuts.some((o) => o.side === e.side && Math.abs(o.t - e.t) < 0.8)) swingOuts.push({ t: e.t, side: e.side, cm: e.cm });
+  /** every step that went wrong (a buckle, a swing-out, a stumble): praise never replays one */
+  const faults = [...scares, ...swingOuts.map((o) => o.t)];
+  /** the stretch [a, b] is well away from every fault */
+  const clear = (a: number, b: number) => faults.every((x) => b < x - CLEAR_S || a > x + CLEAR_S);
   /** the candidates away from the scares; all of them when none is (only for things that are not praise) */
   const preferClear = <T,>(xs: T[], span: (x: T) => [number, number]) => {
     const calm = xs.filter((x) => clear(...span(x)));
@@ -383,12 +402,15 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
     });
   }
 
-  // ---- a knee giving way; a stumble in the same second or so is the same scare, told once
-  const told = new Set<(typeof stumbles)[number]>();
-  for (const [rank, w] of [...giveWays].sort((a, b) => b.extraDeg - a.extraDeg).slice(0, 2).entries()) {
+  // ---- one knee buckle at most, so the review stays on it: the worst one; with none, the stumble
+  // that looks most like one (the knee that bent furthest past its usual as it took weight). The
+  // stumbles themselves were dealt with live, and are not gone over again. With the review on
+  // swing-outs only (the judges' demo), there is neither.
+  const buckle = focus === 'swing-outs' ? null : worstBuckle();
+  if (buckle) {
+    const w = buckle;
     const deg = r0(w.extraDeg);
-    const lurch = stumbles.find((s) => !told.has(s) && Math.abs(s.t - w.t) < 1.5) ?? null;
-    if (lurch) told.add(lurch);
+    const lurch = w.stumble ?? stumbles.find((s) => Math.abs(s.t - w.t) < 1.5) ?? null;
     drafts.push({
       kind: 'give-way',
       what: `the ${w.side} knee buckled: it bent ${deg}° more than it normally does while they stood on it${lurch ? `, and the upper body tipped forward${lurch.trunkDeg !== null ? ` ${r0(lurch.trunkDeg)}°` : ''} (a stumble, caught)` : ''}`,
@@ -400,8 +422,7 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       view: 'side',
       use: 'bad',
       severity: 2,
-      // the worst one is always talked about (two buckles would leave no room for anything else)
-      must: rank === 0,
+      must: true,
       // only a mechanical knee giving way is the device's doing
       hardware: w.side === P && limb?.level === 'transfemoral',
       pause: true,
@@ -410,18 +431,41 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
         negative: {
           title: 'Knee buckled',
           say: lurch
-            ? `${cap(secondsIn(w.t))}, your ${w.side} knee gave a little and you tipped forward. You caught yourself well, and that knee is the main thing I'd like us to work on.`
-            : `${cap(secondsIn(w.t))}, your ${w.side} knee gave a little as you stood on it. You caught it well, and it's the main thing I'd like us to work on.`,
-          stat: { label: 'Extra knee bend', value: `${deg}°`, delta: null },
+            ? `${cap(sayAt(w.t))}, your ${w.side} knee gave a little as you put weight on it, and you tipped forward. You caught yourself well, and that knee is the main thing I'd like us to work on.`
+            : `${cap(sayAt(w.t))}, your ${w.side} knee gave a little as you stood on it. You caught it well, and it's the main thing I'd like us to work on.`,
+          stat: deg >= 3 ? { label: 'Extra knee bend', value: `${deg}°`, delta: null } : lurch?.trunkDeg != null ? { label: 'Trunk pitch', value: `${r0(lurch.trunkDeg)}°`, delta: null } : null,
         },
       },
     });
   }
 
-  // ---- a leg swinging out to the side (a swing-out, circumduction), from the analysis plus what the live watch caught
-  const swingOuts: { t: number; side: Side; cm: number }[] = g.swingOuts.map((o) => ({ ...o }));
-  for (const e of events)
-    if (e.kind === 'swing-out' && e.t >= 0 && e.t <= D && !swingOuts.some((o) => o.side === e.side && Math.abs(o.t - e.t) < 0.8)) swingOuts.push({ t: e.t, side: e.side, cm: e.cm });
+  /** the worst buckle; with none, the stumble whose stance knee bent furthest past its usual */
+  function worstBuckle(): { t: number; side: Side; extraDeg: number; stumble?: (typeof stumbles)[number] } | null {
+    const worst = [...giveWays].sort((x, y) => y.extraDeg - x.extraDeg)[0];
+    if (worst) return worst;
+    // each leg's usual knee bend while standing on it
+    const usual: Record<Side, number> = {
+      left: median(knee.left.filter((_, i) => g.series.inStance.left[i] && walking[i])),
+      right: median(knee.right.filter((_, i) => g.series.inStance.right[i] && walking[i])),
+    };
+    let best: { t: number; side: Side; extraDeg: number; stumble: (typeof stumbles)[number]; score: number } | null = null;
+    for (const st of stumbles) {
+      for (const side of ['left', 'right'] as const) {
+        for (let i = 0; i < n; i++) {
+          if (t[i] < st.t - 0.8 || t[i] > st.t + 0.4 || !g.series.inStance[side][i] || !finite(knee[side][i])) continue;
+          const extra = knee[side][i] - (finite(usual[side]) ? usual[side] : 0);
+          // the prosthetic side is the likelier one to give
+          const score = extra + (side === P ? 3 : 0);
+          if (!best || score > best.score) best = { t: t[i], side, extraDeg: Math.max(0, extra), stumble: st, score };
+        }
+      }
+      // a stumble with no stance seen around it (a lost frame or two): still the prosthetic knee
+      if (!best) best = { t: st.t, side: P ?? 'left', extraDeg: 0, stumble: st, score: -Infinity };
+    }
+    return best && { t: best.t, side: best.side, extraDeg: best.extraDeg, stumble: best.stumble };
+  }
+
+  // ---- the worst swing-out
   {
     const worst = [...swingOuts].sort((a, b) => b.cm - a.cm)[0];
     if (worst) {
@@ -444,39 +488,12 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
         copy: {
           negative: {
             title: 'Leg swung out',
-            say: `${cap(secondsIn(worst.t))}, your ${worst.side} leg swung out to the side as it came through, about ${words(cm)} centimeters wide${times > 1 ? `, and it did that ${times === 2 ? 'twice' : `${words(times)} times`}` : ''}. Swinging wide costs energy and pulls your balance to the side.`,
+            say: `${cap(sayAt(worst.t))}, your ${worst.side} leg swung out to the side as it came through, about ${words(cm)} centimeters wide${times > 1 ? `, and it did that ${times === 2 ? 'twice' : `${words(times)} times`}` : ''}. Swinging wide costs energy and pulls your balance to the side.`,
             stat: { label: 'Swing out', value: `${cm} cm`, delta: times > 1 ? `${times} times` : null },
           },
         },
       });
     }
-  }
-
-  // ---- stumbles on their own: a sudden pitch of the trunk, or a fall the live watch saw
-  for (const s of stumbles.filter((x) => !told.has(x)).slice(0, 2)) {
-    const deg = s.trunkDeg === null ? null : r0(s.trunkDeg);
-    drafts.push({
-      kind: 'stumble',
-      what: `a stumble: the upper body pitched ${deg !== null ? `${deg}° ` : ''}forward in under a third of a second, then recovered`,
-      part: 'trunk',
-      side: null,
-      t: s.t,
-      before: 1.2,
-      after: 0.8,
-      view: 'side',
-      use: 'bad',
-      severity: 2,
-      must: true,
-      pause: true,
-      metrics: ['nearFallEvents', 'swayIndex'],
-      copy: {
-        negative: {
-          title: 'Stumble caught',
-          say: `You stumbled ${secondsIn(s.t)}. Your upper body tipped forward quickly, but you caught yourself and kept going, which is exactly right.`,
-          stat: deg !== null ? { label: 'Trunk pitch', value: `${deg}°`, delta: null } : null,
-        },
-      },
-    });
   }
 
   // ---- biggest lean of the trunk: sideways when a front view saw it, else forward
@@ -784,6 +801,19 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
     }
   }
 
+  // ---- praise never plays over a fault: a stretch whose replay would show a buckle, a swing-out
+  // or a stumble can't be praised (when it could be either, it can still be something to work on)
+  const showsFault = (d: Draft) => faults.some((x) => x >= d.t - d.before - PRAISE_GAP_S && x <= d.t + d.after + PRAISE_GAP_S);
+  for (let i = drafts.length - 1; i >= 0; i--) {
+    const d = drafts[i];
+    if (!d.copy.positive || !showsFault(d)) continue;
+    if (d.use === 'good') drafts.splice(i, 1);
+    else {
+      d.copy = { negative: d.copy.negative };
+      d.use = 'bad';
+    }
+  }
+
   // ---- too little to go on (a poor capture): the start and the end of the walk are always there
   const positives = () => drafts.filter((d) => d.copy.positive).length;
   if ((drafts.length < 5 || positives() < 3) && clear(0, 2.5))
@@ -819,11 +849,11 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
 
   // still short (a brief walk with a scare in the middle): the stretches furthest from any scare
   const calmAt: number[] = [];
-  while ((drafts.length < 5 || positives() < 2) && calmAt.length < 5) {
+  while ((drafts.length < 5 || positives() < 3) && calmAt.length < 5) {
     let best = D / 2;
     let far = -1;
     for (let x = Math.min(1, D / 2); x <= Math.max(D - 1, D / 2); x += 0.25) {
-      const d = Math.min(...[...scares, ...calmAt].map((y) => Math.abs(y - x)), Infinity);
+      const d = Math.min(...[...faults, ...calmAt].map((y) => Math.abs(y - x)), Infinity);
       if (d > far) {
         far = d;
         best = x;
@@ -836,8 +866,9 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       part: 'trunk',
       side: null,
       t: best,
-      before: 1,
-      after: 1,
+      // as long a stretch as stays clear of the faults (a walk with one on every step still gets its shortest)
+      before: Math.max(0.4, Math.min(1, far - PRAISE_GAP_S)),
+      after: Math.max(0.4, Math.min(1, far - PRAISE_GAP_S)),
       view: 'angle',
       use: 'good',
       severity: 1,
@@ -863,7 +894,9 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
         t1 = Math.min(D, Math.max(t1, t0 + 0.8));
       }
       const wholeWalk = d.wholeWalk ?? false;
-      return { ...d, id: `a${i + 1}`, t: r2(at), t0: r2(t0), t1: r2(t1), must: d.must ?? false, hardware: d.hardware ?? false, pause: d.pause ?? false, wholeWalk, timePhrase: wholeWalk ? null : secondsIn(at) };
+      // (the window as it finally is: praise still never shows a fault)
+      if (d.copy.positive && faults.some((x) => x >= t0 - PRAISE_GAP_S && x <= t1 + PRAISE_GAP_S)) d = { ...d, copy: { negative: d.copy.negative }, use: 'bad' };
+      return { ...d, id: `a${i + 1}`, t: r2(at), t0: r2(t0), t1: r2(t1), must: d.must ?? false, hardware: d.hardware ?? false, pause: d.pause ?? false, wholeWalk, timePhrase: wholeWalk ? null : sayAt(at) };
     });
 }
 
@@ -889,7 +922,7 @@ export const demoFor = (e: Pick<Exercise, 'id' | 'category'>): ExerciseMove => D
 const doseText = (d: Exercise['dose']) =>
   `${d.sets} x ${d.reps ? `${d.reps} reps` : d.holdSeconds ? `${d.holdSeconds} s hold` : d.minutes ? `${d.minutes} min` : '1'}`;
 
-export const DEBRIEF_INSTRUCTIONS = `You are Melissa, a warm walking coach for people who use a lower-limb prosthesis. The person just finished a short walk in front of the cameras. You now talk them through a 3D replay of it, one short step at a time. Everything in "say" is spoken aloud by a text-to-speech voice; nothing is shown as text.
+export const DEBRIEF_INSTRUCTIONS = `You are Melissa, a warm walking coach for people who use a lower-limb prosthesis. The person just finished a walk: either a short walk in front of the cameras, or a video of their walk that they uploaded (SOURCE in the message says which). You now talk them through a replay of it, one short step at a time. Everything in "say" is spoken aloud by a text-to-speech voice; nothing is shown as text.
 
 OUTPUT FORMAT: JSON Lines only. One compact JSON object per line. No blank lines, no code fences, no commentary. Write the lines in exactly this order.
 
@@ -925,6 +958,8 @@ export interface PromptInput {
   plan: TrainingPlan | null;
   /** last session's measurements, when there is one */
   lastWeek?: Partial<Record<MetricKey, number>> | null;
+  /** a live capture on /live (the default), or a video the person uploaded on /assess */
+  source?: 'live' | 'upload';
 }
 
 /** the number shown on screen for an anchor, with the template's comparison for that tone (if it has one) */
@@ -949,7 +984,7 @@ const HEADLINES: [MetricKey, string, string][] = [
 export const pointOrder = (limb: Limb | null) => (limb ? ['positive', 'negative', 'positive', 'hardware', 'positive'] : ['positive', 'negative', 'positive', 'negative', 'positive']);
 
 /** The message for the model: the person, the numbers, the anchors and the plan, as compact tables. */
-export function buildDebriefPrompt({ firstName, session, anchors, plan, lastWeek }: PromptInput): string {
+export function buildDebriefPrompt({ firstName, session, anchors, plan, lastWeek, source = 'live' }: PromptInput): string {
   const limb = session.limb;
   const fmt = (v: number) => (Math.abs(v) >= 10 ? String(r0(v)) : String(r2(v)));
   const numbers = HEADLINES.flatMap(([k, label, unit]) => {
@@ -966,6 +1001,9 @@ export function buildDebriefPrompt({ firstName, session, anchors, plan, lastWeek
           `DEVICE: ${HARDWARE[limb.level].device}. For the hardware point say you noticed ONE of: ${HARDWARE[limb.level].noticed.map((x) => `"${x}"`).join(' / ')}. Then ask the prosthetist to ONE of: ${HARDWARE[limb.level].ask.join(' / ')}.`,
         ]
       : []),
+    source === 'upload'
+      ? 'SOURCE: a video of their walk that they uploaded. You talk them through their own video as it replays beside you, so say "in your video" rather than "in front of the cameras".'
+      : 'SOURCE: a live walk in front of the cameras, replayed in 3D.',
     `POINTS: ${pointOrder(limb).join(', ')}.`,
     ...(anchors.some((a) => a.must)
       ? [`NOTE: this walk had a stumble or a knee buckling (${anchors.filter((a) => a.must).map((a) => a.id).join(', ')}). Never call the whole walk steady, smooth or flawless. Only a "whole walk" anchor is about the walk in general, and its praise begins "For the rest of the walk"; every other positive is about its own moment. Speak of the stumble calmly, in plain words.`]
@@ -1119,7 +1157,12 @@ const GENERIC_CARDS: PlanCard[] = [
  * What to do differently, said while the same step done right plays beside theirs: the cues a
  * prosthetic gait therapist would give for that fault, for that leg and that level of limb loss.
  */
-export function correctionFor(a: Anchor, limb: Limb | null): { title: string; say: string } {
+export function correctionFor(a: Anchor, limb: Limb | null): { title: string; say: string; moment: CorrectedMoment } {
+  const moment: CorrectedMoment = { kind: a.kind === 'swing-out' ? 'swing-out' : 'buckle', side: a.side ?? limb?.side ?? 'left', t: a.t };
+  return { ...correctionWords(a, limb), moment };
+}
+
+function correctionWords(a: Anchor, limb: Limb | null): { title: string; say: string } {
   const prosthetic = !!limb && a.side === limb.side;
   if (a.kind === 'swing-out') {
     return {
@@ -1304,7 +1347,12 @@ export class DebriefAssembler {
 
   private templatePositive(): PointStep {
     this.fromTemplate++;
-    const a = this.byOrder(POSITIVE_ORDER, (x) => !!x.copy.positive) ?? this.byOrder(POSITIVE_ORDER, () => true) ?? this.anchors[0];
+    // (never a moment that went wrong: only those that can be praised, or at worst a neutral one)
+    const a =
+      this.byOrder(POSITIVE_ORDER, (x) => !!x.copy.positive) ??
+      this.byOrder(POSITIVE_ORDER, (x) => x.use !== 'bad') ??
+      this.anchors.find((x) => x.use !== 'bad') ??
+      this.anchors[0];
     const copy = a.copy.positive ?? { title: 'Walking tall', say: 'This stretch looked good. You were walking tall and in control.', stat: null };
     return this.place({ kind: 'point', tone: 'positive', ...copy, focus: this.focus(a, 'positive', false) }, a);
   }

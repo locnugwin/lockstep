@@ -135,22 +135,24 @@ function reshapeSwing(frames: PoseFrame[], ph: Phase, L: Lengths, side: (i: numb
   const s = ph.side
   const l = LEG[s]
   const out = s === 'left' ? 1 : -1
+  // Which way round the hinge bends the knee, decided once for the swing: the way that takes the
+  // ankle back, away from where the toes point. (Chosen per frame, a nearly straight knee "bends"
+  // either way, and the foot flicked forward and back between frames.)
+  let iMid = ph.i0
+  for (let i = ph.i0; i <= ph.i1; i++) if (flex(i) > flex(iMid)) iMid = i
+  const wMid = frames[iMid].world
+  const toes = sub(wMid[l.toe], wMid[l.heel])
+  const moved = (g: number) => dot(sub(rotateAbout(wMid[l.ankle], wMid[l.knee], leftAxis(wMid), (g * 10 * Math.PI) / 180), wMid[l.ankle]), toes)
+  const sgn = moved(1) <= moved(-1) ? 1 : -1
   for (let i = ph.i0; i <= ph.i1; i++) {
     let w = frames[i].world.slice()
     const ax = leftAxis(w)
     const extra = flex(i)
     if (Math.abs(extra) > 0.05) {
-      // rotate the shank about the knee's hinge axis, whichever way bends it further
       const K = w[l.knee]
-      const tryRot = (sgn: number) => {
-        const v = w.slice()
-        for (const j of FOOT_PTS(s)) v[j] = rotateAbout(w[j], K, ax, (sgn * extra * Math.PI) / 180)
-        return v
-      }
-      const a = tryRot(1)
-      const b = tryRot(-1)
-      const want = kneeFlexion(w, s) + extra
-      w = Math.abs(kneeFlexion(a, s) - want) <= Math.abs(kneeFlexion(b, s) - want) ? a : b
+      const v = w.slice()
+      for (const j of FOOT_PTS(s)) v[j] = rotateAbout(w[j], K, ax, (sgn * extra * Math.PI) / 180)
+      w = v
     }
     const dx = side(i)
     if (Math.abs(dx) > 1e-4) {
@@ -162,6 +164,68 @@ function reshapeSwing(frames: PoseFrame[], ph: Phase, L: Lengths, side: (i: numb
     }
     frames[i] = { ...frames[i], world: w }
   }
+}
+
+/** a moving average over ±r samples (shorter at the ends) */
+function smoothed(v: number[], r: number): number[] {
+  return v.map((_, i) => {
+    let sum = 0
+    let n = 0
+    for (let k = Math.max(0, i - r); k <= Math.min(v.length - 1, i + r); k++) {
+      sum += v[k]
+      n++
+    }
+    return sum / n
+  })
+}
+
+/** frames either side of a corrected swing the change is eased over */
+const EASE_PAD = 5
+/** the easing's spread (frames) */
+const EASE_SIGMA = 2
+
+/**
+ * Keep the walker's own step and make only the correction smooth: what the correction moved
+ * (the leg's knee and foot, frame by frame) is eased in time, so it fades in and out over a few
+ * frames and carries none of the frame-to-frame jitter of the measurements it was made from.
+ */
+function easeChange(before: PoseFrame[], after: PoseFrame[], side: Side, i0: number, i1: number, L: Lengths) {
+  const joints = [LEG[side].knee, ...FOOT_PTS(side)]
+  const a = Math.max(0, i0 - EASE_PAD)
+  const b = Math.min(after.length - 1, i1 + EASE_PAD)
+  const R = Math.ceil(EASE_SIGMA * 2.5)
+  const wts = Array.from({ length: 2 * R + 1 }, (_, k) => Math.exp(-((k - R) ** 2) / (2 * EASE_SIGMA ** 2)))
+  const delta = (i: number, j: number): V => (i < i0 || i > i1 ? [0, 0, 0] : sub(after[i].world[j], before[i].world[j]))
+  const out: PoseFrame[] = []
+  for (let i = a; i <= b; i++) {
+    const w = (i >= i0 && i <= i1 ? after : before)[i].world.slice()
+    for (const j of joints) {
+      const d: V = [0, 0, 0]
+      let tot = 0
+      for (let k = -R; k <= R; k++) {
+        const q = i + k
+        if (q < 0 || q >= after.length) continue
+        const dq = delta(q, j)
+        d[0] += dq[0] * wts[k + R]
+        d[1] += dq[1] * wts[k + R]
+        d[2] += dq[2] * wts[k + R]
+        tot += wts[k + R]
+      }
+      w[j] = add(before[i].world[j], d, 1 / tot)
+    }
+    // the shin back to its own length: the foot slides along it (the eased knee is kept, since
+    // re-solving a nearly straight knee swings it about)
+    const l = LEG[side]
+    // (the thigh first: the knee and everything below it slide along the thigh)
+    const thigh = sub(w[l.knee], w[l.hip])
+    const fixT = L.thigh[side] / Math.max(1e-6, len(thigh)) - 1
+    if (Number.isFinite(fixT)) for (const j of [l.knee, ...FOOT_PTS(side)]) w[j] = add(w[j], thigh, fixT)
+    const shin = sub(w[l.ankle], w[l.knee])
+    const fix = L.shin[side] / Math.max(1e-6, len(shin)) - 1
+    if (Number.isFinite(fix)) for (const j of FOOT_PTS(side)) w[j] = add(w[j], shin, fix)
+    out.push({ ...after[i], world: w })
+  }
+  for (let i = a; i <= b; i++) after[i] = out[i - a]
 }
 
 const idxAt = (F: PoseFrame[], t: number) => {
@@ -198,7 +262,8 @@ export function correctedRecording(rec: Recording, deviations: Deviation[], opts
         return cur - window(u, 0.12) * Math.max(0, cur - cap)
       })
     } else {
-      const bulge = swingBulge({ ...rec, frames }, ph).values
+      const before = frames.slice()
+      const bulge = smoothed(swingBulge({ ...rec, frames }, ph).values, 2)
       let kneePeak = 0
       for (let i = ph.i0; i <= ph.i1; i++) kneePeak = Math.max(kneePeak, kneeFlexion(frames[i].world, dv.side))
       const missing = Math.max(0, SWING_KNEE - kneePeak)
@@ -209,6 +274,7 @@ export function correctedRecording(rec: Recording, deviations: Deviation[], opts
         (i) => -window((i - ph.i0) / n, 0.1) * Math.max(0, (bulge[i - ph.i0] ?? 0) - SWING_KEEP),
         (i) => missing * Math.sin(Math.PI * ((i - ph.i0) / n)) ** 1.5,
       )
+      easeChange(before, frames, dv.side, ph.i0, ph.i1, L)
     }
   }
   return { ...rec, frames, raw: undefined }
