@@ -1,5 +1,7 @@
 # Lockstep
 
+![Lockstep homepage](docs/homepage.png)
+
 ## Inspiration
 
 Our friend Loc had to learn how to walk on a prosthetic leg after fighting cancer a few years ago. We created Lockstep to help people like him!
