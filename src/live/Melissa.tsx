@@ -434,6 +434,7 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
       perform: (move, ms) => rigRef.current?.perform(move, ms) ?? Promise.resolve(),
       tow: (from, to, onMove) => rigRef.current?.tow(from, to, onMove) ?? Promise.resolve(),
       walkBars: (opts) => rigRef.current?.walkBars(opts?.ms) ?? Promise.resolve(),
+      stomp: (target, onLand, opts) => rigRef.current?.stomp(target, onLand, opts?.bounces) ?? Promise.resolve(),
       setIdle(on) {
         orders.current.idle = on;
         rigRef.current?.setIdle(on);

@@ -16,6 +16,7 @@ import type { MelissaHandle, MelissaMove, PagePoint, PageRect } from '@/live/typ
  *   ?avoid=1             the dot sits on a stand-in for the replayed legs that she must not stand on
  *                        (&box=280,420,0.5,0.3: its size in px, and where in it the dot is)
  *   ?hint=Tap+Melissa    the quiet prompt above her head
+ *   ?do=stomp            she jumps on the test block (&block=x,y puts its bottom centre there, in page px; &bounces=3)
  */
 
 const MOVES: MelissaMove[] = ['squat', 'balance', 'heel-raise', 'side-step', 'march', 'weight-shift', 'stretch', 'step-up', 'cheer', 'wave', 'nod', 'think', 'peek'];
@@ -39,6 +40,7 @@ export default function MelissaPlayground() {
   const dotRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
+  const blockRef = useRef<HTMLDivElement>(null);
   const debugRef = useRef<HTMLLIElement>(null);
   // the dot, as fractions of the dark panel; read every frame while she points at it
   const dot = useRef({ fx: 0.45, fy: 0.42, orbit: params.get('orbit') === '1', drag: false });
@@ -53,6 +55,11 @@ export default function MelissaPlayground() {
   const [avoid, setAvoid] = useState(params.get('avoid') === '1');
   const [log, setLog] = useState<string[]>([]);
   const [taps, setTaps] = useState(0);
+  // where the block to stomp on stands: its bottom centre, in page px
+  const [blockAt] = useState(() => {
+    const [bx, by] = (params.get('block') ?? '').split(',').map(Number);
+    return Number.isFinite(bx) && Number.isFinite(by) ? [bx, by] : [230, 460];
+  });
 
   const note = (line: string) => setLog((l) => [...l.slice(-5), line]);
   /** run something on her and note how long its promise took */
@@ -134,6 +141,39 @@ export default function MelissaPlayground() {
     placeCard(from);
     return timed('tow', () => melissa.current!.tow(from, { x: window.innerWidth - CARD_W - 16, y }, placeCard));
   };
+  /** the gag for the home page: she jumps on the block, which squashes a bit more at each landing and springs back after */
+  const stomp = () => {
+    const block = blockRef.current!;
+    const lands: { n: number; ms: number; gap: number }[] = [];
+    (window as unknown as { lands?: typeof lands }).lands = lands;
+    const t0 = performance.now();
+    const box = () => {
+      const r = block.getBoundingClientRect();
+      return { x: r.left, y: r.top, w: r.width, h: r.height };
+    };
+    block.style.transition = 'transform 110ms cubic-bezier(0.2, 0.9, 0.3, 1)';
+    return timed('stomp', () =>
+      melissa.current!.stomp(
+        box,
+        (n) => {
+          // for checking: when it landed, and how far her foot was from the top of the block at that moment
+          const entry = { n, ms: Math.round(performance.now() - t0), gap: NaN };
+          lands.push(entry);
+          const top = box().y;
+          requestAnimationFrame(() => {
+            // as drawn on the landing frame: her foot line, less any height she still has
+            const num = (name: string, re: RegExp) => Number(document.querySelector(`[data-av="${name}"]`)?.getAttribute('transform')?.match(re)?.[1]);
+            entry.gap = Math.round((num('root', /translate\([-\d.e]+ ([-\d.e]+)/) + num('air', /translate\(0 ([-\d.e]+)/) - top) * 10) / 10;
+          });
+          block.style.transform = `scaleY(${[0.75, 0.5, 0.12][n - 1] ?? 0.12})`;
+        },
+        params.get('bounces') ? { bounces: Number(params.get('bounces')) } : undefined,
+      ),
+    ).then(() => {
+      block.style.transition = 'transform 520ms cubic-bezier(0.3, 1.9, 0.4, 0.9)';
+      block.style.transform = '';
+    });
+  };
   const say = (line: string) => timed('speak', () => melissa.current!.speak(line, worry ? { tone: 'worry' } : undefined));
 
   const act = (name: string): Promise<void> => {
@@ -141,6 +181,7 @@ export default function MelissaPlayground() {
     if (name === 'point') return Promise.resolve(point(true));
     if (name === 'unpoint') return Promise.resolve(point(false));
     if (name === 'tow') return tow();
+    if (name === 'stomp') return stomp();
     if (name === 'bars') return timed('walkBars', () => m.walkBars(params.get('ms') ? { ms: Number(params.get('ms')) } : undefined));
     if (name === 'hop') return hop('sim', true);
     if (name === 'walk') return hop('sim', false);
@@ -223,6 +264,9 @@ export default function MelissaPlayground() {
         </button>
         <button type="button" className={button} onClick={() => void act('bars')}>
           walk the bars
+        </button>
+        <button type="button" className={button} onClick={() => void stomp()}>
+          stomp
         </button>
         <button type="button" className={button} onClick={() => void tow()}>
           tow card
@@ -324,6 +368,14 @@ export default function MelissaPlayground() {
             }}
             className="absolute size-5 -translate-x-1/2 -translate-y-1/2 cursor-grab touch-none rounded-full bg-amber-400 ring-4 ring-amber-400/25"
           />
+        </div>
+        {/* something to jump on: stands in for a letter of the wordmark on the home page */}
+        <div
+          ref={blockRef}
+          style={{ left: blockAt[0] - 45, top: blockAt[1] - 110, width: 90, height: 110, transformOrigin: 'bottom' }}
+          className="pointer-events-none fixed rounded-xl bg-tide/80 text-center text-5xl leading-[110px] font-bold text-white"
+        >
+          k
         </div>
         {/* the card she tows in from off the right edge */}
         <div

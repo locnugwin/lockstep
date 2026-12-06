@@ -102,7 +102,7 @@ type HandState = {
 };
 
 type Move = MelissaMove | 'wiggle' | 'dust' | 'look' | 'tiptoe';
-type Act = 'none' | 'move' | 'goto' | 'leap' | 'tow' | 'bars';
+type Act = 'none' | 'move' | 'goto' | 'leap' | 'tow' | 'bars' | 'stomp';
 
 /** how long each move takes when not told otherwise (seconds), and how many times it repeats */
 const MOVES: Record<Move, [number, number]> = {
@@ -344,6 +344,24 @@ export class MelissaRig {
   private barFade = 0;
   private handBack = false;
 
+  // jumping on something: the thing, where she is in the gag, and the two ballistic hops (on and off)
+  private stompFn: (() => PageRect | null) | null = null;
+  private stompLand: ((n: number) => void) | null = null;
+  private stompN = 3;
+  private stompStage = 0;
+  private stompCount = 0;
+  private stompDown = false;
+  private stompDone = false;
+  private stompFloor = 0;
+  private stompX0 = 0;
+  private stompY0 = 0;
+  private stompX1 = 0;
+  private stompTop0 = 0;
+  private stompG = 0;
+  private stompV = 0;
+  private stompT = 1;
+  private shadowDim = 1;
+
   private readonly parts: {
     root: SVGGElement;
     air: SVGGElement;
@@ -522,7 +540,7 @@ export class MelissaRig {
 
   /** `avoid` gives the page box of the whole thing the target is on, for her to stand clear of */
   pointAt(target: (() => PagePoint | null) | null, avoid: (() => PageRect | null) | null = null) {
-    if (target && (this.actIdle || this.act === 'bars')) this.cancel();
+    if (target && (this.actIdle || this.act === 'bars' || this.act === 'stomp')) this.cancel();
     if (!target && this.pointFn) this.idleAt = this.t + 0.5;
     this.pointFn = target;
     this.avoidFn = target ? avoid : null;
@@ -601,6 +619,35 @@ export class MelissaRig {
     return started;
   }
 
+  /**
+   * Jump on something, Luxo-lamp style: pogo over beside it, one leap onto the middle of its
+   * top, `bounces` weighty bounces (`onLand(n)` on the frame of each landing, n from 1), a
+   * pleased pause, and a hop off to the side with more room. The box is read every frame, so
+   * she rides it down as it is squashed. Resolves once she is off it.
+   */
+  stomp(target: () => PageRect | null, onLand: (n: number) => void, bounces = 3): Promise<void> {
+    const started = this.begin('stomp');
+    this.stompFn = target;
+    this.stompLand = onLand;
+    this.stompN = this.reduced ? 1 : clamp(Math.round(bounces), 1, 8);
+    this.stompStage = 0;
+    this.stompCount = 0;
+    this.stompDone = false;
+    // she comes at it from her own floor line, and goes back down to it afterwards
+    this.stompFloor = clamp(this.y, this.fy0, this.ay1);
+    const box = this.stompBox();
+    if (!box) return started;
+    const cx = box.x + box.w / 2;
+    const off = box.w / 2 + 118 * this.base;
+    const side = this.x < cx ? -1 : 1;
+    let x = clamp(cx + side * off, this.ax0, this.ax1);
+    // no room on her side of it: come from the other
+    if (Math.abs(x - cx) < box.w / 2 + 30 * this.base) x = clamp(cx - side * off, this.ax0, this.ax1);
+    this.destX = x;
+    this.destY = this.stompFloor;
+    return started;
+  }
+
   setIdle(on: boolean) {
     this.idle = on;
     if (!on && this.actIdle) this.cancel();
@@ -671,7 +718,8 @@ export class MelissaRig {
       this.destX = clamp(this.destX, this.ax0, this.ax1);
       this.destY = clamp(this.destY, this.ay0, this.ay1);
     }
-    if (this.act !== 'leap') this.scale += (this.base * this.depth(this.y) - this.scale) * ease(6, dt);
+    // (up on something she is stomping she keeps her size: it is not further away, just higher)
+    if (this.act !== 'leap' && !(this.act === 'stomp' && this.stompStage > 1)) this.scale += (this.base * this.depth(this.y) - this.scale) * ease(6, dt);
 
     this.travel(dt);
 
@@ -827,6 +875,15 @@ export class MelissaRig {
     this.y += c.oy * this.scale;
     c.ox = c.oy = c.shadowY = 0;
     c.spin = 0;
+    if (this.act === 'stomp') {
+      // cut short while up on the thing: she drops back to her floor line
+      const drop = this.stompStage > 1 ? this.stompFloor - this.y : 0;
+      if (drop > 4) {
+        c.air += drop / this.scale;
+        this.y = this.destY = this.stompFloor;
+      }
+      this.stompFn = this.stompLand = null;
+    }
     this.falling = c.air > 2 && this.hop !== 2;
     if (this.act !== 'goto') this.halt();
     this.heavy = false;
@@ -878,7 +935,220 @@ export class MelissaRig {
       if (this.arrived) this.cancel();
     } else if (this.act === 'leap') this.runLeap();
     else if (this.act === 'bars') this.runBars();
+    else if (this.act === 'stomp') this.runStomp();
     else this.runTow();
+  }
+
+  /** the box of the thing being stomped, or null (and the act is over) if it has gone */
+  private stompBox(): PageRect | null {
+    let box: PageRect | null = null;
+    try {
+      box = this.stompFn ? this.stompFn() : null;
+    } catch {
+      // the page took it away
+    }
+    if (box && Number.isFinite(box.x + box.y + box.w + box.h)) return box;
+    this.cancel();
+    return null;
+  }
+
+  /**
+   * A hop that gains `rise` px (negative: a drop) and peaks `over` px above the higher end: works out
+   * the throw and the pull for a clean parabola over 0–1, and how long it should take to look real.
+   */
+  private stompArc(rise: number, over: number) {
+    const peak = Math.max(rise, 0) + over;
+    // height(u) = v·u − g·u²/2, with height(1) = rise and a top of `peak`
+    const g = 2 * (2 * peak - rise + 2 * Math.sqrt(peak * (peak - rise)));
+    this.stompG = g;
+    this.stompV = rise + g / 2;
+    this.stompT = clamp(0.8 * Math.sqrt(g / (GRAVITY * this.scale)), 0.36, 0.9);
+  }
+
+  private stompNext() {
+    this.stompStage++;
+    this.actT = 0;
+  }
+
+  /** The gag itself; see stomp(). */
+  private runStomp() {
+    const box = this.stompBox();
+    if (!box) return;
+    const p = this.tp;
+    const { l, r } = this.hands;
+    const s = this.scale;
+    const T = this.actT;
+    const cx = box.x + box.w / 2;
+    const top = box.y;
+    const d = this.face;
+    if (this.stompStage === 0) {
+      // over to beside it
+      this.lookAt(cx, top);
+      if (!this.arrived) return;
+      this.face = cx >= this.x ? 1 : -1;
+      this.stompNext();
+    } else if (this.stompStage === 1) {
+      // wind up, eyes on the top of it
+      const v = T / (this.reduced ? 0.16 : 0.28);
+      const c = smooth(v * 1.3);
+      p.ext -= 38 * c;
+      p.squash += 0.1 * c;
+      p.tilt -= d * 6 * c;
+      this.put(l, -76 - d * 14, 42, c);
+      this.put(r, 76 - d * 14, 42, c);
+      this.lookAt(cx, top);
+      if (v >= 1) {
+        this.stompX0 = this.x;
+        this.stompY0 = this.y;
+        this.stompTop0 = top;
+        this.stompArc(this.y - top, (this.reduced ? 22 : 74) * s);
+        this.vExt += 240;
+        this.stompNext();
+      }
+    } else if (this.stompStage === 2) {
+      // one clean arc onto the middle of its top (following it, should it move meanwhile)
+      const u = Math.min(1, T / this.stompT);
+      this.x = this.destX = mix(this.stompX0, cx, u);
+      this.y = this.destY = this.stompY0 - (this.stompV * u - (this.stompG * u * u) / 2) + (top - this.stompTop0) * u;
+      const fall = smooth((u - 0.45) / 0.5);
+      p.ext += mix(12, -6, fall);
+      p.squash -= 0.08 * (1 - fall);
+      p.tilt += d * mix(9, -4, fall);
+      p.toe = 14;
+      this.put(l, -100, mix(-44, 4, fall), 1);
+      this.put(r, 100, mix(-44, 4, fall), 1);
+      this.lookAt(cx, top);
+      if (u >= 1) {
+        this.touchdown(cx, top, 1.1);
+        this.stompNext();
+      }
+    } else if (this.stompStage === 3) {
+      // the bounces: a deliberate crouch, straight up, and down hard, each a little harder than the last
+      this.x = this.destX = cx;
+      this.y = this.destY = top;
+      const n = this.stompCount + 1;
+      const k = this.reduced ? 0.5 : 0.85 + 0.15 * n;
+      const WIND = 0.17;
+      const AIR = 0.33;
+      // the first one waits a moment for the landing to settle
+      const t = T - (n === 1 ? 0.2 : 0);
+      this.put(l, -96, 14, 1);
+      this.put(r, 96, 14, 1);
+      if (t < 0) {
+        this.eyes(d * 1.5, 5);
+      } else if (t < WIND) {
+        const c = smooth(t / WIND);
+        p.ext -= 30 * k * c;
+        p.squash += 0.11 * k * c;
+        this.eyes(d * 1.5, 5);
+        this.stompDown = false;
+      } else if (this.reduced) {
+        // no bouncing: one firm press
+        if (!this.stompDown) this.landed(1);
+        p.ext -= 26 * (1 - smooth((t - WIND) / 0.3));
+        this.eyes(d * 1.5, 5);
+        if (t > WIND + 0.36) this.stompNext();
+      } else if (!this.stompDown) {
+        const u = Math.min(1, (t - WIND) / AIR);
+        p.air = (54 + 12 * Math.min(n, 4)) * 4 * u * (1 - u);
+        // tall on the way up, leaning over it and looking down on the way back
+        const fall = smooth((u - 0.5) * 2);
+        p.ext += mix(11, -4, fall);
+        p.squash -= 0.07 * (1 - fall);
+        p.lean += d * 7 * fall;
+        p.toe = 12 * Math.sin(Math.PI * u);
+        this.put(l, -100, mix(-18, 10, fall), 1);
+        this.put(r, 100, mix(-18, 10, fall), 1);
+        this.eyes(d * 1.5, mix(1, 5.5, fall));
+        if (u >= 1) {
+          this.touchdown(cx, top, k);
+          this.landed(n);
+        }
+      } else {
+        this.eyes(d * 1.5, 5);
+        if (t >= WIND + AIR + 0.05) {
+          this.stompCount = n;
+          this.actT = 0;
+          if (n >= this.stompN) this.stompNext();
+        }
+      }
+    } else if (this.stompStage === 4) {
+      // standing on the flattened thing: a look down at it, then a pleased one at you, hands on hips
+      this.x = this.destX = cx;
+      this.y = this.destY = top;
+      const v = T / 0.45;
+      const proud = smooth((v - 0.35) / 0.25);
+      this.put(l, -60, 35, proud);
+      this.put(r, 60, 35, proud);
+      if (v < 0.5) this.eyes(d * 1.5, 5.5);
+      else {
+        this.eyes(0, 0.5);
+        p.happy = 1;
+      }
+      if (v >= 1) {
+        // off to the side with more room, down to her own floor line
+        const side = cx - this.zx >= this.zx + this.zw - cx ? -1 : 1;
+        this.stompX0 = cx;
+        this.stompY0 = top;
+        this.stompX1 = clamp(cx + side * (box.w / 2 + 112 * this.base), this.ax0, this.ax1);
+        this.face = this.stompX1 >= cx ? 1 : -1;
+        this.stompArc(top - this.stompFloor, (this.reduced ? 10 : 26) * s);
+        this.stompNext();
+      }
+    } else if (this.stompStage === 5) {
+      // a light hop off
+      const WIND = 0.1;
+      if (T < WIND) {
+        this.x = this.destX = cx;
+        this.y = this.destY = top;
+        p.ext -= 14 * smooth(T / WIND);
+        p.happy = 1;
+        return;
+      }
+      const u = Math.min(1, (T - WIND) / this.stompT);
+      this.x = this.destX = mix(this.stompX0, this.stompX1, u);
+      this.y = this.destY = this.stompY0 - (this.stompV * u - (this.stompG * u * u) / 2);
+      p.ext += 6;
+      p.tilt += this.face * mix(7, -3, u);
+      p.toe = 12;
+      p.happy = 1;
+      this.put(l, -98, -20, 1);
+      this.put(r, 98, -20, 1);
+      // her foot is clear of it: the page can let it spring back
+      if (!this.stompDone && (Math.abs(this.x - cx) > box.w / 2 + 24 * s || u > 0.6)) {
+        this.stompDone = true;
+        this.resolve();
+      }
+      if (u >= 1) {
+        this.x = this.destX = this.stompX1;
+        this.y = this.destY = this.stompFloor;
+        this.vExt -= 300;
+        this.vSquash += 2.4;
+        this.vTilt -= this.face * 50;
+        this.happyUntil = this.t + 0.9;
+        this.stompNext();
+      }
+    } else if (T > 0.16) this.cancel();
+  }
+
+  /** her foot is down on the thing: plant it there and take the knock */
+  private touchdown(cx: number, top: number, k: number) {
+    this.x = this.destX = cx;
+    this.y = this.destY = top;
+    this.tp.air = 0;
+    this.vExt -= 330 * k;
+    this.vSquash += 2.8 * k;
+    this.stompDown = true;
+  }
+
+  /** tell the page, on the frame of the landing */
+  private landed(n: number) {
+    this.stompDown = true;
+    try {
+      this.stompLand?.(n);
+    } catch {
+      // the page's squash is its own business
+    }
   }
 
   /** a hand on each rail: `far` and `near` are how far ahead of her (in her units) each one holds */
@@ -1766,7 +2036,10 @@ export class MelissaRig {
     parts.shadow.setAttribute('cx', String(c.shadowX));
     parts.shadow.setAttribute('cy', String(92 + c.oy + c.shadowY));
     parts.shadow.setAttribute('rx', String(SHADOW * (1 - Math.min(0.6, high / 170)) * (c.oy < -4 ? 0.72 : 1)));
-    parts.shadow.setAttribute('opacity', String(0.26 * (1 - Math.min(0.7, high / 330))));
+    // off her own floor (up on a letter) she has no ground to cast one on
+    const grounded = !(this.act === 'stomp' && this.stompStage > 1 && this.stompStage < 6);
+    this.shadowDim += ((grounded ? 1 : 0) - this.shadowDim) * ease(grounded ? 30 : 14, dt);
+    parts.shadow.setAttribute('opacity', String(0.26 * (1 - Math.min(0.7, high / 330)) * this.shadowDim));
 
     if (c.step > 0.01) {
       parts.step.style.display = '';
