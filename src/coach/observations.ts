@@ -11,7 +11,7 @@ export const LABELS: Record<MetricKey, { label: string; unit: string }> = {
   prostheticStancePct: { label: 'share of each stride spent on the prosthetic leg', unit: '%' },
   swingTimeSI: { label: 'difference in swing time between legs', unit: '%' },
   swingKneeFlexionRatio: { label: 'knee bend in swing on the prosthetic side, compared with the other knee', unit: '×' },
-  stanceKneeGiveWay: { label: 'times the prosthetic knee gave way while standing on it', unit: 'count' },
+  stanceKneeGiveWay: { label: 'times the prosthetic knee buckled while standing on it', unit: 'count' },
   trunkLeanLateralDeg: { label: 'sideways lean toward the prosthetic side', unit: '°' },
   trunkLeanForwardDeg: { label: 'forward lean', unit: '°' },
   hipHikeDeg: { label: 'hip lift on the prosthetic side', unit: '°' },

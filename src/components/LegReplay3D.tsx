@@ -5,6 +5,10 @@ import * as THREE from 'three'
 import { LEG, LM, kneeFlexion, type Recording, type Side } from '@/pose/landmarks'
 import { toSceneFrames, type SceneFrame } from '@/pose/sceneFrames'
 import { gaitMetrics, type GaitResult } from '@/pose/gaitMetrics'
+import { detectDeviations, type Deviation } from '@/pose/deviations'
+import { correctedRecording, withFaults } from '@/pose/formCorrection'
+import { BodyLabel, FormPanel, IssueMarkers } from './FormCheck'
+import { CORRECTED_COLOR, ISSUE_COLOR, SIDE_BY_SIDE_M, issueKey, type FormView, type Practice } from './formCheckShared'
 import { BodyRig, HIGHLIGHT, LASER, loadBodyMesh, type BodyMesh, type BodyStyle, type ProstheticLevel, type RigHandle } from './bodyRig'
 
 
@@ -96,6 +100,9 @@ export default function LegReplay3D({ recording, focus = null, compact = false, 
   const [travel, setTravel] = useState(false)
   const [walkOnly, setWalkOnly] = useState(true)
   const [raw, setRaw] = useState(false)
+  const [formView, setFormView] = useState<FormView>('off')
+  const [practice, setPractice] = useState<Practice>('none')
+  const [picked, setPicked] = useState<Deviation | null>(null)
   const [style, setStyle] = useState<BodyStyle>('laser')
   const [mesh, setMesh] = useState<BodyMesh | null>(null)
   const [meshError, setMeshError] = useState<string | null>(null)
@@ -107,20 +114,59 @@ export default function LegReplay3D({ recording, focus = null, compact = false, 
   // the prosthesis drawn: above-knee when the recording says so for that side
   const level: ProstheticLevel = recording.limb?.side === side && recording.limb?.level === 'transfemoral' ? 'above-knee' : 'below-knee'
 
+  // Form check: the walk (or, to show a mistake, the walk with one put in on every other
+  // step), the buckles and swing-outs found in it, and the corrected walk
+  const aboveKnee = level === 'above-knee' && !!side
+  const practiceSide: Side = side ?? 'left'
+  const walk = useMemo(
+    () =>
+      practice === 'none'
+        ? recording
+        : withFaults(recording, gait, {
+            side: practiceSide,
+            buckleDeg: practice === 'buckle' ? (aboveKnee ? 16 : 26) : 0,
+            swingOut: practice === 'swing' ? 0.13 : 0,
+            every: 2,
+          }),
+    [recording, gait, practice, practiceSide, aboveKnee],
+  )
+  const walkGait = useMemo(() => (walk === recording ? gait : gaitMetrics(walk, side)), [walk, recording, gait, side])
+  const form = useMemo(() => detectDeviations(walk, walkGait, { prosthetic: side, aboveKnee }), [walk, walkGait, side, aboveKnee])
+
   // Convert MediaPipe world coords (y down, z away) to three.js (y up) and put feet on the floor.
   const showRaw = raw && !!recording.raw?.length
   const frames = useMemo(
     () =>
       showRaw
         ? toSceneFrames({ ...recording, frames: recording.raw! }, travel, { gait, raw: true })
-        : toSceneFrames(recording, travel, { prosthetic: side, gait }),
-    [recording, travel, side, gait, showRaw],
+        : toSceneFrames(walk, travel, { prosthetic: side, gait: walkGait }),
+    [recording, walk, travel, side, gait, walkGait, showRaw],
   )
+  const fixedFrames = useMemo(
+    () =>
+      formView === 'off' || showRaw || !form.items.length
+        ? null
+        : toSceneFrames(correctedRecording(walk, form.items, { aboveKnee: aboveKnee ? side : null }), travel, { prosthetic: side, gait: walkGait }),
+    [formView, showRaw, form, walk, aboveKnee, side, travel, walkGait],
+  )
+  // side by side: the corrected body stands to the right of you on screen (the scene keeps
+  // this vector up to date as the camera moves); overlaid: in the same place
+  const [sideOffset] = useState(() => new THREE.Vector3())
+  const compareOffset = formView === 'side' ? sideOffset : ZERO
+  // clicking a finding loops it in slow motion, framed to show it (unless driven from outside)
+  const pickFocus = useMemo<ReplayFocus | null>(
+    () =>
+      picked
+        ? { t0: Math.max(0, picked.t0 - 0.5), t1: picked.t1 + 0.6, speed: 0.4, side: picked.side, view: picked.kind === 'kneeBuckle' ? 'side' : 'front' }
+        : null,
+    [picked],
+  )
+  const activeFocus = focus ?? pickFocus
 
   // loop the focused moment (or the walk when there is none)
-  const f0 = focus?.t0
-  const f1 = focus?.t1
-  const fSpeed = focus?.speed
+  const f0 = activeFocus?.t0
+  const f1 = activeFocus?.t1
+  const fSpeed = activeFocus?.speed
   const focused = f0 !== undefined && f1 !== undefined
   useEffect(() => {
     if (f0 === undefined || f1 === undefined) clock.focus(null)
@@ -136,7 +182,7 @@ export default function LegReplay3D({ recording, focus = null, compact = false, 
     if (!focused) clock.restart()
   }, [clock, recording, focused])
   const highlight = focus?.side ?? null
-  const band = focus && focus.t1 - focus.t0 < recording.duration * 0.9 ? { t0: focus.t0, t1: focus.t1 } : null
+  const band = activeFocus && activeFocus.t1 - activeFocus.t0 < recording.duration * 0.9 ? { t0: activeFocus.t0, t1: activeFocus.t1 } : null
 
   return (
     <div className="flex flex-col gap-3">
@@ -160,9 +206,11 @@ export default function LegReplay3D({ recording, focus = null, compact = false, 
               trails={trails}
               follow={travel}
               highlight={highlight}
+              compare={fixedFrames ? { frames: fixedFrames, offset: compareOffset, overlay: formView === 'overlay' } : null}
+              issues={showRaw ? [] : form.items}
             />
           )}
-          {focus?.view && <CameraPreset view={focus.view} side={highlight ?? recording.prostheticSide ?? null} />}
+          {activeFocus?.view && <CameraPreset view={activeFocus.view} side={activeFocus.side ?? highlight ?? recording.prostheticSide ?? null} />}
 
           <Grid
             args={[10, 10]}
@@ -197,9 +245,22 @@ export default function LegReplay3D({ recording, focus = null, compact = false, 
             </button>
           ))}
         </div>
-        {focus && (
+        {activeFocus && (
           <div className="pointer-events-none absolute right-3 top-11 rounded-md bg-black/60 px-2 py-1 text-xs text-white/80">
-            {(focus.speed ?? 0.5) < 1 ? `${focus.speed ?? 0.5}× slow motion` : 'Replay'}
+            {(activeFocus.speed ?? 0.5) < 1 ? `${activeFocus.speed ?? 0.5}× slow motion` : 'Replay'}
+          </div>
+        )}
+        {fixedFrames && (
+          <div className="pointer-events-none absolute bottom-3 left-3 flex gap-3 rounded-md bg-black/60 px-2 py-1 text-xs text-white/70">
+            <span className="flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full" style={{ background: CORRECTED_COLOR }} /> Corrected
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full" style={{ background: ISSUE_COLOR.kneeBuckle }} /> Knee buckle
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full" style={{ background: ISSUE_COLOR.circumduction }} /> Swing out path
+            </span>
           </div>
         )}
         {!mesh && !meshError && <div className="absolute inset-0 grid place-items-center text-xs text-white/40">Loading body model…</div>}
@@ -251,7 +312,27 @@ export default function LegReplay3D({ recording, focus = null, compact = false, 
       </div>
       )}
 
-      <KneeChart recording={recording} clock={clock} gait={gait} band={band} highlight={highlight} />
+      {!compact && (
+        <FormPanel
+          result={form}
+          view={formView}
+          setView={setFormView}
+          practice={practice}
+          setPractice={(p) => {
+            setPractice(p)
+            setPicked(null)
+          }}
+          practiceSide={practiceSide}
+          activeKey={picked ? issueKey(picked) : null}
+          onPick={(d) => {
+            setPicked(d)
+            if (formView === 'off') setFormView('overlay')
+          }}
+          onClear={() => setPicked(null)}
+          disabled={showRaw ? 'Form check works on the cleaned tracking: turn off Raw tracking.' : undefined}
+        />
+      )}
+      <KneeChart recording={walk} clock={clock} gait={walkGait} band={band} highlight={highlight} issues={showRaw ? [] : form.items} />
       {!compact && <GaitNumbers gait={gait} clock={clock} />}
     </div>
   )
@@ -365,6 +446,8 @@ function Scene({
   trails,
   follow,
   highlight = null,
+  compare = null,
+  issues = [],
 }: {
   mesh: BodyMesh
   style: BodyStyle
@@ -378,7 +461,13 @@ function Scene({
   follow: boolean
   /** leg drawn in the highlight colour */
   highlight?: Side | null
+  /** a second (corrected) body: overlaid, or standing `offset` away */
+  compare?: { frames: SceneFrame[]; offset: THREE.Vector3; overlay: boolean } | null
+  /** buckles / swing-outs to mark on the body while they play */
+  issues?: Deviation[]
 }) {
+  const compareRig = useRef<RigHandle | null>(null)
+  const compareScratch = useRef<THREE.Vector3[]>([])
   const duration = frames.length ? frames[frames.length - 1].t : 0
   const rigs = useRef<(RigHandle | null)[]>([])
   const trailRefs = useRef<(THREE.Line | null)[]>([])
@@ -418,6 +507,20 @@ function Scene({
       rig.update(sample(frames, Math.max(0, t), scratch.current))
     }
 
+    // the corrected body (side by side: to the right of you on screen)
+    if (compare && !compare.overlay) {
+      const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).setY(0)
+      if (right.lengthSq() > 1e-6) compare.offset.copy(right.normalize().multiplyScalar(SIDE_BY_SIDE_M))
+    }
+    if (compareRig.current) {
+      compareRig.current.setVisible(!!compare)
+      if (compare) {
+        const p = sample(compare.frames, c.t, compareScratch.current)
+        for (const v of p) v.add(compare.offset)
+        compareRig.current.update(p)
+      }
+    }
+
     // foot trails: ankle + toe for each side
     const trailIdx = [LEG.left.ankle, LEG.left.toe, LEG.right.ankle, LEG.right.toe]
     trailIdx.forEach((lmIdx, k) => {
@@ -453,6 +556,27 @@ function Scene({
           highlight={highlight}
         />
       ))}
+      {compare && (
+        <Rig
+          mesh={mesh}
+          style={style}
+          ref={(r) => {
+            compareRig.current = r
+          }}
+          ghost={false}
+          opacity={compare.overlay ? 0.6 : 0.95}
+          prosthetic={prosthetic}
+          level={level}
+          tint={CORRECTED_COLOR}
+        />
+      )}
+      {compare && !compare.overlay && (
+        <>
+          <BodyLabel frames={frames} clock={clock} offset={ZERO} text="You" color="#4ade80" />
+          <BodyLabel frames={compare.frames} clock={clock} offset={compare.offset} text="Corrected" color={CORRECTED_COLOR} />
+        </>
+      )}
+      {issues.length > 0 && <IssueMarkers items={issues} frames={frames} fixed={compare?.frames ?? null} fixedOffset={compare?.offset ?? ZERO} clock={clock} />}
       {[LASER.left, LASER.left, LASER.right, LASER.right].map((color, k) => (
         <Trail
           key={k}
@@ -501,6 +625,7 @@ const PRESETS: Record<ReplayView, (side: Side | null) => [number, number, number
   front: () => [2.7, 0.8, 0.35],
 }
 const TARGET = new THREE.Vector3(0, 0.5, 0)
+const ZERO = new THREE.Vector3()
 
 function CameraPreset({ view, side }: { view: ReplayView; side: Side | null }) {
   const camera = useThree((s) => s.camera)
@@ -530,6 +655,7 @@ function Rig({
   prosthetic,
   level,
   highlight = null,
+  tint = null,
   ref,
 }: {
   mesh: BodyMesh
@@ -539,11 +665,12 @@ function Rig({
   prosthetic: Prosthetic
   level: ProstheticLevel
   highlight?: Side | null
+  tint?: string | null
   ref: (r: RigHandle | null) => void
 }) {
   const rig = useMemo(
-    () => new BodyRig(mesh, style, { ghost, opacity, prosthetic: prosthetic === 'none' ? null : prosthetic, level, highlight }),
-    [mesh, style, ghost, opacity, prosthetic, level, highlight],
+    () => new BodyRig(mesh, style, { ghost, opacity, prosthetic: prosthetic === 'none' ? null : prosthetic, level, highlight, tint }),
+    [mesh, style, ghost, opacity, prosthetic, level, highlight, tint],
   )
   useEffect(() => () => rig.dispose(), [rig])
   useEffect(() => {
@@ -620,10 +747,13 @@ function KneeChart({
   gait,
   band = null,
   highlight = null,
+  issues = [],
 }: {
   recording: Recording
   clock: PlaybackClock
   gait: GaitResult
+  /** buckles / swing-outs, marked on the time axis */
+  issues?: Deviation[]
   /** shade this stretch (s) */
   band?: { t0: number; t1: number } | null
   highlight?: Side | null
@@ -728,6 +858,9 @@ function KneeChart({
             fillOpacity={0.14}
           />
         )}
+        {issues.map((d) => (
+          <rect key={issueKey(d)} x={tx(d.t0)} width={Math.max(3, tx(d.t1) - tx(d.t0))} y={H - PAD / 2 - 6} height={6} fill={ISSUE_COLOR[d.kind]} />
+        ))}
         <path d={paths[0]} fill="none" stroke={highlight === 'left' ? HIGHLIGHT : LASER.left} strokeWidth={2} vectorEffect="non-scaling-stroke" />
         <path d={paths[1]} fill="none" stroke={highlight === 'right' ? HIGHLIGHT : LASER.right} strokeWidth={2} vectorEffect="non-scaling-stroke" />
         <line ref={head} y1={PAD / 2} y2={H - PAD / 2} stroke="white" strokeOpacity={0.6} vectorEffect="non-scaling-stroke" />
