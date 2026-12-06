@@ -623,6 +623,17 @@ export default function LiveDemoPage() {
   };
 
   const prosthetic = person.limb?.side ?? null;
+  // P swaps the leg drawn in the 3D view between a prosthesis and a natural leg, at any time.
+  // It only changes the picture (undefined = draw what the profile says).
+  const [look, setLook] = useState<'left' | 'right' | null | undefined>(undefined);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'p' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || (e.target instanceof Element && e.target.closest('input, select, textarea'))) return;
+      setLook((now) => ((now === undefined ? prosthetic : now) ? null : (prosthetic ?? 'left')));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [prosthetic]);
   const level = person.limb?.level === 'transfemoral' ? 'above-knee' : 'below-knee';
   const point = shown?.kind === 'point' ? shown : null;
 
@@ -657,7 +668,7 @@ export default function LiveDemoPage() {
 
         {/* the 3D body: live under the cameras, then the replay she talks over */}
         <div ref={simRef} className="relative min-h-0 flex-1 overflow-hidden rounded-3xl bg-ink">
-          <SimStage ref={sim} mode={review && recording ? 'replay' : 'live'} feed={cams.feed} recording={recording} prosthetic={prosthetic} level={level} className="absolute inset-0" />
+          <SimStage ref={sim} mode={review && recording ? 'replay' : 'live'} feed={cams.feed} recording={recording} prosthetic={prosthetic} look={look} level={level} className="absolute inset-0" />
 
           {point && stage === 'debrief' && (
             <div key={at} className="pointer-events-none absolute top-4 left-1/2 flex max-w-[calc(100%-22rem)] -translate-x-1/2 animate-rise-in items-center gap-3 overflow-hidden rounded-2xl whitespace-nowrap bg-white/10 px-4 py-2.5 text-white backdrop-blur-md [animation-duration:400ms]">

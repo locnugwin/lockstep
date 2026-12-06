@@ -46,6 +46,8 @@ interface Props {
   recording: Recording | null;
   /** leg drawn as a prosthesis (default: the recording's) */
   prosthetic?: Side | null;
+  /** which leg is DRAWN as a prosthesis, when that should differ from `prosthetic` (looks only: the walk is not re-read) */
+  look?: Side | null;
   level?: ProstheticLevel;
   /** sizes the stage (default: fills its parent, rounded) */
   className?: string;
@@ -1124,7 +1126,7 @@ class Sim {
 /** shown once per page load */
 let hinted = false;
 
-export default function SimStage({ ref, mode, feed, recording, prosthetic, level, className, trails = true }: Props) {
+export default function SimStage({ ref, mode, feed, recording, prosthetic, look, level, className, trails = true }: Props) {
   const [sim] = useState(() => new Sim());
   const [mesh, setMesh] = useState<BodyMesh | null>(null);
   const [meshError, setMeshError] = useState<string | null>(null);
@@ -1140,9 +1142,10 @@ export default function SimStage({ ref, mode, feed, recording, prosthetic, level
   const replay = mode === 'replay' && walk !== null;
 
   useImperativeHandle(ref, () => sim.handle, [sim]);
+  const drawn = look === undefined ? side : look;
   useEffect(() => {
-    if (mesh) sim.setBody(mesh, side, bodyLevel);
-  }, [sim, mesh, side, bodyLevel]);
+    if (mesh) sim.setBody(mesh, drawn, bodyLevel);
+  }, [sim, mesh, drawn, bodyLevel]);
   useEffect(() => sim.setFeed(feed), [sim, feed]);
   useEffect(() => sim.setWalk(walk), [sim, walk]);
   useEffect(() => sim.setMode(replay ? 'replay' : 'live'), [sim, replay]);
