@@ -4,7 +4,7 @@ import type { Animator, AvatarRig, RigShape } from '@/avatar/rig';
 /** One of a character's own moves: its animator plays it out, and `also` is what the rest of the rig does meanwhile. */
 export type Move = { id: string; label: string; ms: number; also?: (rig: Actor) => void };
 
-/** What a character's own moves need of whichever rig is holding it: the boxed AvatarRig, or MelissaRig on /live. */
+/** What a character's own moves need of whichever rig is holding it: the boxed AvatarRig, or SockieRig on /live. */
 export type Actor = { act(name: string, ms: number): void; smile(ms?: number): void };
 
 /** The room an avatar has to wander in: how far left and right it may stand, and the panel's width. */
@@ -37,8 +37,8 @@ export type Character = {
 };
 
 /**
- * Set around an avatar drawn on /live's roaming layer (src/live/Melissa.tsx): its Body then comes
- * out in the groups MelissaRig moves, and these attributes go on the part of it that takes taps.
+ * Set around an avatar drawn on /live's roaming layer (src/live/Sockie.tsx): its Body then comes
+ * out in the groups SockieRig moves, and these attributes go on the part of it that takes taps.
  */
 export const LiveBody = createContext<SVGAttributes<SVGGElement> | null>(null);
 

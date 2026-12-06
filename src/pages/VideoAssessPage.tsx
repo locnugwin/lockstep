@@ -7,8 +7,8 @@ import { usePoseEstimator, type PoseEstimator } from '@/pose/usePoseLandmarker';
 
 /**
  * /assess: upload a video of a walk. The ring follows the real work (opening the video, a
- * first look to check it is a walk, tracking every frame, building the walk, Melissa's notes),
- * so a longer video takes visibly longer; then /assess/review plays Melissa's review of it, or
+ * first look to check it is a walk, tracking every frame, building the walk, Sockie's notes),
+ * so a longer video takes visibly longer; then /assess/review plays Sockie's review of it, or
  * her explanation of why she can't review it.
  */
 
@@ -190,7 +190,7 @@ export default function VideoAssessPage() {
       <div className="flex w-full max-w-xl flex-col items-center gap-8">
         <div className="text-center">
           <h1 className="text-5xl font-semibold tracking-tight md:text-6xl">Video Assessment</h1>
-          <p className="mt-3 text-ink-soft">Upload a video of you walking and Melissa will go through it with you.</p>
+          <p className="mt-3 text-ink-soft">Upload a video of you walking and Sockie will go through it with you.</p>
         </div>
 
         <input ref={inputRef} type="file" accept="video/*,.mkv,.mov,.m4v" className="hidden" onChange={onInputChange} />
@@ -209,7 +209,7 @@ export default function VideoAssessPage() {
         </button>
 
         <p id="video-upload-tips" className="max-w-md text-center text-sm text-ink-soft">
-          Melissa reviews up to a minute's worth of content, but please record at least 10 seconds of your walk, ideally from the side.
+          Sockie reviews up to a minute's worth of content, but please record at least 10 seconds of your walk, ideally from the side.
         </p>
 
         {error ? (
@@ -226,7 +226,7 @@ const PHASES: { phase: AssessPhase[]; label: string }[] = [
   { phase: ['opening', 'checking'], label: 'Checking that it’s a walk' },
   { phase: ['tracking'], label: 'Following your steps' },
   { phase: ['building'], label: 'Building your walk' },
-  { phase: ['notes'], label: 'Melissa’s review' },
+  { phase: ['notes'], label: 'Sockie’s review' },
 ];
 const ORDER: AssessPhase[] = ['opening', 'checking', 'tracking', 'building', 'notes'];
 

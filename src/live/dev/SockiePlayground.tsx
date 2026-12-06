@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { CHARACTERS, chooseCharacter, useCharacter } from '@/avatar/characters';
-import { Melissa } from '@/live/Melissa';
-import type { MelissaHandle, MelissaMove, PagePoint, PageRect } from '@/live/types';
+import { Sockie } from '@/live/Sockie';
+import type { SockieHandle, SockieMove, PagePoint, PageRect } from '@/live/types';
 
 /**
- * Dev playground (/dev/melissa): Melissa on her own, with a stand-in page around her: a light
+ * Dev playground (/dev/sockie): Sockie on her own, with a stand-in page around her: a light
  * zone on the left, a dark panel for the 3D view with a dot to point at, and a card to tow in.
  *
  * Everything can also be driven from the URL, so a headless screenshot can catch a state:
@@ -17,13 +17,13 @@ import type { MelissaHandle, MelissaMove, PagePoint, PageRect } from '@/live/typ
  *   ?dot=0.5,0.4         where the dot is in the panel (fractions), &orbit=1 to keep it circling
  *   ?avoid=1             the dot sits on a stand-in for the replayed legs that she must not stand on
  *                        (&box=280,420,0.5,0.3: its size in px, and where in it the dot is)
- *   ?hint=Tap+Melissa    the quiet prompt above her head
+ *   ?hint=Tap+Sockie    the quiet prompt above her head
  *   ?do=stomp            she jumps on the test block (&block=x,y puts its bottom centre there, in page px; &bounces=3)
  */
 
-const MOVES: MelissaMove[] = ['squat', 'balance', 'heel-raise', 'side-step', 'march', 'weight-shift', 'stretch', 'step-up', 'cheer', 'wave', 'nod', 'think', 'peek'];
+const MOVES: SockieMove[] = ['squat', 'balance', 'heel-raise', 'side-step', 'march', 'weight-shift', 'stretch', 'step-up', 'cheer', 'wave', 'nod', 'think', 'peek'];
 const LINES = [
-  "Hi, I'm Melissa, your Lockstep coach. We'll take this one step at a time, together.",
+  "Hi, I'm Sockie, your Lockstep coach. We'll take this one step at a time, together.",
   'Lovely steady rhythm there. Your hips stayed level, and that knee is tracking much better than last week.',
   'Watch this bit: the prosthetic side lands a little short, so the next step has to hurry to catch up.',
 ];
@@ -34,7 +34,7 @@ const rectOf = (el: HTMLElement | null): PageRect => {
   return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : { x: 0, y: 0, w: 480, h: 800 };
 };
 
-export default function MelissaPlayground() {
+export default function SockiePlayground() {
   const [params] = useState(() => new URLSearchParams(location.search));
   const [asked] = useState(() => {
     const id = params.get('avatar');
@@ -43,7 +43,7 @@ export default function MelissaPlayground() {
   });
   void asked;
   const character = useCharacter();
-  const melissa = useRef<MelissaHandle>(null);
+  const sockie = useRef<SockieHandle>(null);
   const leftRef = useRef<HTMLDivElement>(null);
   const simRef = useRef<HTMLDivElement>(null);
   const dotRef = useRef<HTMLDivElement>(null);
@@ -135,11 +135,11 @@ export default function MelissaPlayground() {
   };
   const point = (on: boolean, off = avoid) => {
     setPointing(on);
-    melissa.current?.pointAt(on ? dotPoint : null, off ? { avoid: boxRect } : undefined);
+    sockie.current?.pointAt(on ? dotPoint : null, off ? { avoid: boxRect } : undefined);
   };
   const hop = (to: 'left' | 'sim', leap: boolean) => {
     setWhere(to);
-    return timed(leap ? 'leap' : 'walk', () => melissa.current!.setZone(rectOf(to === 'sim' ? simRef.current : leftRef.current), { hop: leap }));
+    return timed(leap ? 'leap' : 'walk', () => sockie.current!.setZone(rectOf(to === 'sim' ? simRef.current : leftRef.current), { hop: leap }));
   };
   const placeCard = (hand: PagePoint) => {
     if (cardRef.current) cardRef.current.style.transform = `translateX(${hand.x - 8}px)`;
@@ -148,7 +148,7 @@ export default function MelissaPlayground() {
     const y = window.innerHeight * 0.52;
     const from = { x: window.innerWidth - 6, y };
     placeCard(from);
-    return timed('tow', () => melissa.current!.tow(from, { x: window.innerWidth - CARD_W - 16, y }, placeCard));
+    return timed('tow', () => sockie.current!.tow(from, { x: window.innerWidth - CARD_W - 16, y }, placeCard));
   };
   /** the gag for the home page: she jumps on the block, which squashes a bit more at each landing and springs back after */
   const stomp = () => {
@@ -162,7 +162,7 @@ export default function MelissaPlayground() {
     };
     block.style.transition = 'transform 110ms cubic-bezier(0.2, 0.9, 0.3, 1)';
     return timed('stomp', () =>
-      melissa.current!.stomp(
+      sockie.current!.stomp(
         box,
         (n) => {
           // for checking: when it landed, and how far her foot was from the top of the block at that moment
@@ -183,10 +183,10 @@ export default function MelissaPlayground() {
       block.style.transform = '';
     });
   };
-  const say = (line: string) => timed('speak', () => melissa.current!.speak(line, worry ? { tone: 'worry' } : undefined));
+  const say = (line: string) => timed('speak', () => sockie.current!.speak(line, worry ? { tone: 'worry' } : undefined));
 
   const act = (name: string): Promise<void> => {
-    const m = melissa.current!;
+    const m = sockie.current!;
     if (name === 'point') return Promise.resolve(point(true));
     if (name === 'unpoint') return Promise.resolve(point(false));
     if (name === 'tow') return tow();
@@ -200,7 +200,7 @@ export default function MelissaPlayground() {
       return timed('goTo', () => m.goTo(gx, gy));
     }
     if (name === 'wait') return new Promise((resolve) => setTimeout(resolve, 1000));
-    if (MOVES.includes(name as MelissaMove) || name === 'bounce' || character.moves.some((own) => own.id === name)) return timed(name, () => m.perform(name));
+    if (MOVES.includes(name as SockieMove) || name === 'bounce' || character.moves.some((own) => own.id === name)) return timed(name, () => m.perform(name));
     return Promise.resolve();
   };
   const actRef = useRef(act);
@@ -214,9 +214,9 @@ export default function MelissaPlayground() {
   const ready = zone !== null;
   useEffect(() => {
     if (!ready) return;
-    const m = melissa.current!;
+    const m = sockie.current!;
     // for poking at her from the console (and from scripted checks)
-    (window as unknown as { melissa?: MelissaHandle }).melissa = m;
+    (window as unknown as { sockie?: SockieHandle }).sockie = m;
     m.setMuted(params.get('mute') === '1');
     m.setIdle(params.get('idle') !== '0');
     const todo = (params.get('do') ?? '').split(',').filter(Boolean);
@@ -301,14 +301,14 @@ export default function MelissaPlayground() {
         <button type="button" className={button} onClick={() => void hop(where === 'sim' ? 'left' : 'sim', false)}>
           walk to {where === 'sim' ? 'left' : 'panel'}
         </button>
-        <button type="button" className={button} onClick={() => void timed('goTo', () => melissa.current!.goTo(Math.random() * window.innerWidth, Math.random() * window.innerHeight))}>
+        <button type="button" className={button} onClick={() => void timed('goTo', () => sockie.current!.goTo(Math.random() * window.innerWidth, Math.random() * window.innerHeight))}>
           goTo random
         </button>
         <button
           type="button"
           className={idle ? on : button}
           onClick={() => {
-            melissa.current?.setIdle(!idle);
+            sockie.current?.setIdle(!idle);
             setIdle(!idle);
           }}
         >
@@ -325,7 +325,7 @@ export default function MelissaPlayground() {
         <button type="button" className={button} onClick={() => void say(text)}>
           speak
         </button>
-        <button type="button" className={button} onClick={() => LINES.forEach((line) => melissa.current?.prefetch(line))}>
+        <button type="button" className={button} onClick={() => LINES.forEach((line) => sockie.current?.prefetch(line))}>
           prefetch samples
         </button>
         {LINES.map((line, i) => (
@@ -333,7 +333,7 @@ export default function MelissaPlayground() {
             line {i + 1}
           </button>
         ))}
-        <button type="button" className={button} onClick={() => melissa.current?.stop()}>
+        <button type="button" className={button} onClick={() => sockie.current?.stop()}>
           stop
         </button>
         <button type="button" className={worry ? on : button} onClick={() => setWorry(!worry)}>
@@ -343,7 +343,7 @@ export default function MelissaPlayground() {
           type="button"
           className={muted ? on : button}
           onClick={() => {
-            melissa.current?.setMuted(!muted);
+            sockie.current?.setMuted(!muted);
             setMuted(!muted);
           }}
         >
@@ -410,7 +410,7 @@ export default function MelissaPlayground() {
         </div>
       </div>
 
-      {zone ? <Melissa ref={melissa} zone={zone} onTap={() => setTaps((n) => n + 1)} hint={params.get('hint') ?? (taps ? null : 'Tap Melissa to say hello')} /> : null}
+      {zone ? <Sockie ref={sockie} zone={zone} onTap={() => setTaps((n) => n + 1)} hint={params.get('hint') ?? (taps ? null : 'Tap Sockie to say hello')} /> : null}
     </div>
   );
 }

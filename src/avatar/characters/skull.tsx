@@ -1,7 +1,7 @@
 import { Body, clamp, finder, glance, hold, pick, play, stroll, toward, type Character, type Move } from './parts';
-import { MELISSA_LINES } from './melissa';
+import { SOCKIE_LINES } from './sockie';
 
-// Skull: Melissa as a skull, and nothing but: no body, no hands. It hangs in the air in a cloud of
+// Skull: Sockie as a skull, and nothing but: no body, no hands. It hangs in the air in a cloud of
 // dark, turned three-quarters, one eye bulging out of its socket and the jaw hanging open.
 // The jaw swings on its hinge to talk and chatters when pleased; the eye strains and stares;
 // it glides instead of hopping, rolls right over, and looms in close. With no hands, it
@@ -64,7 +64,7 @@ const LOOM: Move = { id: 'loom', label: 'Loom', ms: 2000 };
 
 export const skull: Character = {
   id: 'skull',
-  name: 'Melissa',
+  name: 'Sockie',
   label: 'Skull',
   shape: {
     hands: { l: [-70, 0], r: [70, 0] },
@@ -141,5 +141,5 @@ export const skull: Character = {
     ]),
   onSpeak: (rig) => rig.act(BULGE.id, 700),
   onSpoken: (rig) => play(rig, CHATTER),
-  tapLines: MELISSA_LINES,
+  tapLines: SOCKIE_LINES,
 };

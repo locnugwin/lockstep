@@ -200,7 +200,7 @@ export default function DebriefPage() {
             <div className="flex items-center gap-3">
               <div className="grid h-11 w-11 place-items-center rounded-full bg-tide text-lg font-semibold text-white">M</div>
               <div>
-                <p className="font-semibold">Melissa</p>
+                <p className="font-semibold">Sockie</p>
                 <p className="text-sm text-ink-soft">Your walking coach</p>
               </div>
               {started && items.length > 0 && (

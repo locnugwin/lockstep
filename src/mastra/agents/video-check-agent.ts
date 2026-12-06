@@ -3,7 +3,7 @@ import { z } from 'zod';
 
 /**
  * What an uploaded video shows, from a handful of its frames: is it a person walking, which
- * Melissa can review, or something else (a pet, a landscape, someone sitting or dancing)?
+ * Sockie can review, or something else (a pet, a landscape, someone sitting or dancing)?
  * The page asks before spending a minute tracking the video frame by frame; the tracking
  * itself has the final say on whether there was enough walking to measure.
  */

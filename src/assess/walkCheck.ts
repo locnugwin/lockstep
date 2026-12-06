@@ -1,7 +1,7 @@
 import type { VideoCheck } from '../mastra/agents/video-check-agent';
 
 /**
- * Whether Melissa can review an uploaded video, and what she says when she can't.
+ * Whether Sockie can review an uploaded video, and what she says when she can't.
  *
  * Two looks decide it. Before tracking, a few frames go to Gemini (POST /coach/video-check):
  * a confident "that's a cat" ends things at once. After tracking, the numbers decide: a
@@ -21,20 +21,20 @@ export interface Rejection {
   headline: string;
   /** one or two sentences for the page, saying why */
   detail: string;
-  /** what Melissa says, line by line */
+  /** what Sockie says, line by line */
   say: string[];
 }
 
 /** a model answer this sure (0-1) that it is not a walk turns the video down before tracking */
 export const SURE_NOT_WALKING = 0.6;
-/** fewer steps than this is not a walk Melissa can measure */
+/** fewer steps than this is not a walk Sockie can measure */
 export const MIN_STEPS = 4;
 /** share of the analysed frames a person has to be found in */
 export const MIN_SEEN = 0.25;
 /** shorter than this (s) is too short to hold a few steps */
 export const MIN_VIDEO_S = 3;
 
-/** what Melissa needs instead, shown under every rejection */
+/** what Sockie needs instead, shown under every rejection */
 export const WHAT_I_NEED = [
   'A video of you walking, at your usual pace, for at least 10 seconds',
   'Your whole body in view, head to toe, feet included',
@@ -83,7 +83,7 @@ export function rejectFromTracking({ seenShare, recordingSeconds, steps, check }
 
 const ASK = "Could you upload a video of you walking, with your whole body in view from head to toe? Then I'll go through it with you.";
 
-/** the page's copy and Melissa's lines for a video she can't review */
+/** the page's copy and Sockie's lines for a video she can't review */
 export function rejection(reason: RejectReason, opts: { name?: string | null; seen?: string | null; steps?: number; seconds?: number } = {}): Rejection {
   const name = opts.name ? `, ${opts.name}` : '';
   const seen = cleanSeen(opts.seen);

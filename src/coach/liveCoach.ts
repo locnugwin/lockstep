@@ -93,9 +93,9 @@ export function checkPosition(img: Lm[] | null): PositionCheck {
 
 export const lines = {
   hello: (name: string) => `Hi ${name}! Turn on your camera and stand where it can see you from head to toe.`,
-  /** said when Melissa is tapped: who she is, then what to do */
+  /** said when Sockie is tapped: who she is, then what to do */
   intro: (name: string, seconds = CAPTURE_SECONDS) => [
-    `Hi ${name}! I'm Melissa, your walking coach. We're going to take a ${words(seconds)} second walk together.`,
+    `Hi ${name}! I'm Sockie, your walking coach. We're going to take a ${words(seconds)} second walk together.`,
     "Step back until I can see all of you in the cameras, head to toe. When you're in frame and ready, give me a big thumbs up.",
   ],
   ready: "Perfect, I can see all of you. Give me a thumbs up when you're ready to walk.",

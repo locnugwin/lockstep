@@ -6,14 +6,14 @@ import { takeOver } from '@/assess/handoff';
 import { WHAT_I_NEED, type Rejection } from '@/assess/walkCheck';
 import type { BodyPart, DebriefSide, DebriefStep, PlanCard } from '@/coach/liveDebriefTypes';
 import { Celebration } from '@/live/Celebration';
-import { Melissa } from '@/live/Melissa';
+import { Sockie } from '@/live/Sockie';
 import { PlanPanel } from '@/live/PlanPanel';
 import SimStage, { type SimStageHandle } from '@/live/SimStage';
-import type { MelissaHandle, PagePoint, PageRect } from '@/live/types';
+import type { SockieHandle, PagePoint, PageRect } from '@/live/types';
 import { LivePoseFeed } from '@/pose/liveLift';
 
 /**
- * /assess/review: Melissa goes through an uploaded video the way she goes through a walk on
+ * /assess/review: Sockie goes through an uploaded video the way she goes through a walk on
  * /live, with the video and the 3D replay of it side by side, in step:
  *   - the 3D replay keeps the time; the video follows it (same stretch, same slow motion,
  *     frozen on the same moment), so the two can be compared frame for frame
@@ -245,7 +245,7 @@ function ReviewScreen({ videoUrl, fileName, review }: { videoUrl: string; fileNa
   const videoSpot = useRef<HTMLDivElement>(null);
   const simSpot = useRef<HTMLDivElement>(null);
   const link = useRef<SVGLineElement>(null);
-  const melissa = useRef<MelissaHandle>(null);
+  const sockie = useRef<SockieHandle>(null);
   const sim = useRef<SimStageHandle>(null);
   const stage = useRect(stageRef);
   const simRect = useRect(simRef);
@@ -352,7 +352,7 @@ function ReviewScreen({ videoUrl, fileName, review }: { videoUrl: string; fileNa
   const playStep = useCallback(
     async (i: number) => {
       const step = steps[i];
-      const m = melissa.current;
+      const m = sockie.current;
       const s = sim.current;
       if (!step || !m) return;
       const id = ++run.current;
@@ -499,7 +499,7 @@ function ReviewScreen({ videoUrl, fileName, review }: { videoUrl: string; fileNa
   useEffect(
     () => () => {
       run.current++;
-      melissa.current?.stop();
+      sockie.current?.stop();
     },
     [],
   );
@@ -628,12 +628,12 @@ function ReviewScreen({ videoUrl, fileName, review }: { videoUrl: string; fileNa
       <Spot spotRef={videoSpot} />
       <Spot spotRef={simSpot} />
 
-      {zoneReady && <Melissa ref={melissa} zone={zone} onTap={() => (atRef.current < 0 ? void playStep(0) : void melissa.current?.perform('wave', 1200))} />}
+      {zoneReady && <Sockie ref={sockie} zone={zone} onTap={() => (atRef.current < 0 ? void playStep(0) : void sockie.current?.perform('wave', 1200))} />}
 
       <TopBar
         muted={muted}
         onMute={() => {
-          melissa.current?.setMuted(!muted);
+          sockie.current?.setMuted(!muted);
           mutedRef.current = !muted;
           if (!muted) scrapeSound.current?.pause();
           setMuted(!muted);
@@ -658,7 +658,7 @@ const sectionHead = 'text-xs font-semibold tracking-wider text-ink-soft uppercas
 
 function RejectedScreen({ videoUrl, fileName, rejection }: { videoUrl: string; fileName: string; rejection: Rejection }) {
   const stageRef = useRef<HTMLDivElement>(null);
-  const melissa = useRef<MelissaHandle>(null);
+  const sockie = useRef<SockieHandle>(null);
   const stage = useRect(stageRef);
   const [muted, setMuted] = useState(false);
   const [videoFailed, setVideoFailed] = useState(rejection.reason === 'unplayable');
@@ -666,7 +666,7 @@ function RejectedScreen({ videoUrl, fileName, rejection }: { videoUrl: string; f
   const said = useRef(false);
 
   const explain = useCallback(async () => {
-    const m = melissa.current;
+    const m = sockie.current;
     if (!m) return;
     m.stop();
     m.setIdle(false);
@@ -684,7 +684,7 @@ function RejectedScreen({ videoUrl, fileName, rejection }: { videoUrl: string; f
     return () => clearTimeout(t);
   }, [zoneReady, explain]);
 
-  useEffect(() => () => melissa.current?.stop(), []);
+  useEffect(() => () => sockie.current?.stop(), []);
 
   return (
     <div className="relative flex h-full flex-col gap-3 overflow-hidden bg-[#f7f5f1] p-3 md:flex-row md:gap-5 md:p-5">
@@ -693,14 +693,14 @@ function RejectedScreen({ videoUrl, fileName, rejection }: { videoUrl: string; f
         <p className="pointer-events-none absolute top-6 right-4 max-w-[40%] truncate rounded-full bg-black/45 px-3 py-1 text-xs text-white/85 backdrop-blur md:top-9">{fileName}</p>
       </div>
 
-      <aside aria-label="Why Melissa can't review this video" className="flex min-h-0 flex-col gap-5 overflow-y-auto rounded-3xl bg-white px-6 py-6 shadow-[0_2px_14px_rgba(46,52,64,0.08)] md:w-[min(440px,36%)]">
+      <aside aria-label="Why Sockie can't review this video" className="flex min-h-0 flex-col gap-5 overflow-y-auto rounded-3xl bg-white px-6 py-6 shadow-[0_2px_14px_rgba(46,52,64,0.08)] md:w-[min(440px,36%)]">
         <div role="alert" className="flex flex-col gap-2">
           <span className="self-start rounded-full bg-[#ebcb8b]/40 px-2.5 py-0.5 text-xs font-semibold">Can’t review this video</span>
           <h1 className="text-2xl font-semibold tracking-tight">{rejection.headline}</h1>
           <p className="text-ink-soft">{rejection.detail}</p>
         </div>
         <section className="flex flex-col gap-2.5">
-          <h2 className={sectionHead}>What Melissa needs</h2>
+          <h2 className={sectionHead}>What Sockie needs</h2>
           <ul className="flex flex-col gap-2">
             {WHAT_I_NEED.map((line) => (
               <li key={line} className="flex gap-3 rounded-2xl bg-canvas px-4 py-3 text-sm">
@@ -722,12 +722,12 @@ function RejectedScreen({ videoUrl, fileName, rejection }: { videoUrl: string; f
         </div>
       </aside>
 
-      {zoneReady && <Melissa ref={melissa} zone={fullZone(stage)} onTap={() => void explain()} />}
+      {zoneReady && <Sockie ref={sockie} zone={fullZone(stage)} onTap={() => void explain()} />}
 
       <TopBar
         muted={muted}
         onMute={() => {
-          melissa.current?.setMuted(!muted);
+          sockie.current?.setMuted(!muted);
           setMuted(!muted);
         }}
       />
