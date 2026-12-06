@@ -13,6 +13,8 @@ import type { MelissaHandle, MelissaMove, PagePoint, PageRect } from '@/live/typ
  *   ?idle=0              no idling, so poses are repeatable
  *   ?zone=sim            start in the dark panel
  *   ?dot=0.5,0.4         where the dot is in the panel (fractions), &orbit=1 to keep it circling
+ *   ?avoid=1             the dot sits on a stand-in for the replayed legs that she must not stand on
+ *                        (&box=280,420,0.5,0.3: its size in px, and where in it the dot is)
  *   ?hint=Tap+Melissa    the quiet prompt above her head
  */
 
@@ -36,6 +38,7 @@ export default function MelissaPlayground() {
   const simRef = useRef<HTMLDivElement>(null);
   const dotRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   const debugRef = useRef<HTMLLIElement>(null);
   // the dot, as fractions of the dark panel; read every frame while she points at it
   const dot = useRef({ fx: 0.45, fy: 0.42, orbit: params.get('orbit') === '1', drag: false });
@@ -47,6 +50,7 @@ export default function MelissaPlayground() {
   const [idle, setIdle] = useState(params.get('idle') !== '0');
   const [pointing, setPointing] = useState(false);
   const [orbit, setOrbit] = useState(dot.current.orbit);
+  const [avoid, setAvoid] = useState(params.get('avoid') === '1');
   const [log, setLog] = useState<string[]>([]);
   const [taps, setTaps] = useState(0);
 
@@ -70,6 +74,8 @@ export default function MelissaPlayground() {
   useEffect(() => {
     const [fx, fy] = (params.get('dot') ?? '').split(',').map(Number);
     if (Number.isFinite(fx) && Number.isFinite(fy)) Object.assign(dot.current, { fx, fy });
+    const given = (params.get('box') ?? '').split(',').map(Number);
+    const boxSize = [280, 420, 0.5, 0.3].map((usual, i) => (Number.isFinite(given[i]) && params.get('box') ? given[i] : usual));
     let frames = 0;
     let frame = requestAnimationFrame(function draw(ms) {
       const d = dot.current;
@@ -80,6 +86,15 @@ export default function MelissaPlayground() {
         const oy = d.orbit && !d.drag ? Math.sin(ms / 900) * 0.2 : 0;
         el.style.left = `${(d.fx + ox) * 100}%`;
         el.style.top = `${(d.fy + oy) * 100}%`;
+        // the stand-in legs go wherever the dot goes
+        const box = boxRef.current;
+        if (box) {
+          const [bw, bh, bx, by] = boxSize;
+          box.style.width = `${bw}px`;
+          box.style.height = `${bh}px`;
+          box.style.left = `${(d.fx + ox) * sim.clientWidth - bw * bx}px`;
+          box.style.top = `${(d.fy + oy) * sim.clientHeight - bh * by}px`;
+        }
       }
       if (debugRef.current) debugRef.current.textContent = `frame ${++frames} at ${Math.round(ms)} ms, window ${window.innerWidth}x${window.innerHeight}`;
       frame = requestAnimationFrame(draw);
@@ -98,9 +113,13 @@ export default function MelissaPlayground() {
     dot.current.fy = (e.clientY - r.top) / r.height;
   };
 
-  const point = (on: boolean) => {
+  const boxRect = (): PageRect | null => {
+    const r = boxRef.current?.getBoundingClientRect();
+    return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
+  };
+  const point = (on: boolean, off = avoid) => {
     setPointing(on);
-    melissa.current?.pointAt(on ? dotPoint : null);
+    melissa.current?.pointAt(on ? dotPoint : null, off ? { avoid: boxRect } : undefined);
   };
   const hop = (to: 'left' | 'sim', leap: boolean) => {
     setWhere(to);
@@ -191,6 +210,16 @@ export default function MelissaPlayground() {
         >
           dot orbits
         </button>
+        <button
+          type="button"
+          className={avoid ? on : button}
+          onClick={() => {
+            setAvoid(!avoid);
+            if (pointing) point(true, !avoid);
+          }}
+        >
+          keep off the legs
+        </button>
         <button type="button" className={button} onClick={() => void tow()}>
           tow card
         </button>
@@ -278,6 +307,11 @@ export default function MelissaPlayground() {
           onPointerUp={() => (dot.current.drag = false)}
         >
           <p className="p-4 text-sm text-white/50">The 3D view stands here. Drag the dot.</p>
+          {avoid ? (
+            <div ref={boxRef} className="pointer-events-none absolute rounded-3xl border border-dashed border-white/25 bg-white/5 text-center text-[11px] leading-6 text-white/40">
+              the legs
+            </div>
+          ) : null}
           <div
             ref={dotRef}
             onPointerDown={(e) => {

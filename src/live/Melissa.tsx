@@ -57,6 +57,8 @@ class Caption {
   private h = 0;
   private cw = 0;
   private ch = 0;
+  private dodging = false;
+  private slide = 0;
   private hintOn = false;
   private hintW = 0;
   private hintH = 0;
@@ -161,9 +163,11 @@ class Caption {
     this.text.style.transform = `translateY(${-first * this.lineH}px)`;
   }
 
-  /** every animation frame: `x`, `y` is the spot just above her head */
-  frame(dt: number, x: number, y: number, vw: number, vh: number) {
+  /** every animation frame: the caption sits just above her head, clear of what she points at */
+  frame(dt: number, rig: MelissaRig, vw: number, vh: number) {
     const t = now();
+    const x = rig.capX;
+    const y = rig.capY;
     if (this.state === 'waiting' && t - this.since > 0.3) {
       // the voice is taking a moment: show that she is about to speak
       this.dots.style.opacity = '1';
@@ -184,8 +188,18 @@ class Caption {
       // padding (px-4 py-2.5) plus the border
       const width = this.cw + 34;
       const height = this.ch + 22;
-      const left = Math.max(EDGE, Math.min(vw - width - EDGE, x - width / 2));
+      let left = Math.max(EDGE, Math.min(vw - width - EDGE, x - width / 2));
       const top = Math.max(EDGE, Math.min(vh - height - EDGE, y - height - 14));
+      // about to sit on the spot she is pointing at: slide over to her side of it (and of the
+      // whole thing it is on), as far as still leaves the tail above her head
+      let goal = 0;
+      if (rig.shy !== 0) {
+        const pad = this.dodging ? 60 : 26;
+        this.dodging = rig.shyX > left - pad && rig.shyX < left + width + pad && rig.shyY > top - pad && rig.shyY < top + height + pad;
+        if (this.dodging) goal = rig.shy < 0 ? Math.min(0, Math.max(rig.shyEdge, x + 30) - (left + width)) : Math.max(0, Math.min(rig.shyEdge, x - 30) - left);
+      } else this.dodging = false;
+      this.slide += (goal - this.slide) * (1 - Math.exp(-dt * 10));
+      left = Math.max(EDGE, Math.min(vw - width - EDGE, left + this.slide));
       this.bubble.style.transform = `translate(${left}px,${top}px)`;
       this.tail.style.transform = `translateX(${Math.max(14, Math.min(width - 28, x - left - 7))}px) rotate(45deg)`;
     }
@@ -225,7 +239,12 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
   const captionRef = useRef<Caption | null>(null);
   const speech = useRef<Speech>({ turn: 0, settle: null, timer: undefined, wake: null, muted: false, backup: null, live: null });
   // standing orders from the parent, kept here so they outlive a rebuilt rig (React's strict mode remounts once)
-  const orders = useRef<{ idle: boolean; point: (() => PagePoint | null) | null; zone: PageRect | null }>({ idle: true, point: null, zone: null });
+  const orders = useRef<{ idle: boolean; point: (() => PagePoint | null) | null; avoid: (() => PageRect | null) | null; zone: PageRect | null }>({
+    idle: true,
+    point: null,
+    avoid: null,
+    zone: null,
+  });
   const [voice] = useState(createVoice);
   const [firstZone] = useState(zone);
   const clip = useId();
@@ -234,7 +253,7 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
   useEffect(() => {
     const rig = new MelissaRig(layerRef.current!, orders.current.zone ?? firstZone, { w: window.innerWidth, h: window.innerHeight });
     rig.setIdle(orders.current.idle);
-    rig.pointAt(orders.current.point);
+    rig.pointAt(orders.current.point, orders.current.avoid);
     const caption = new Caption(bubbleRef.current!, hintRef.current!);
     rigRef.current = rig;
     captionRef.current = caption;
@@ -262,7 +281,7 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
       last = t;
       rig.level = voice.level();
       rig.update(dt);
-      caption.frame(dt, rig.capX, rig.capY, window.innerWidth, window.innerHeight);
+      caption.frame(dt, rig, window.innerWidth, window.innerHeight);
       frame = requestAnimationFrame(draw);
     });
     rig.update(0);
@@ -407,9 +426,10 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
         return rigRef.current?.zone(next, opts?.hop ? 'leap' : 'walk') ?? Promise.resolve();
       },
       goTo: (gx, gy) => rigRef.current?.goTo(gx, gy) ?? Promise.resolve(),
-      pointAt(target) {
+      pointAt(target, opts) {
         orders.current.point = target;
-        rigRef.current?.pointAt(target);
+        orders.current.avoid = target ? (opts?.avoid ?? null) : null;
+        rigRef.current?.pointAt(target, orders.current.avoid);
       },
       perform: (move, ms) => rigRef.current?.perform(move, ms) ?? Promise.resolve(),
       tow: (from, to, onMove) => rigRef.current?.tow(from, to, onMove) ?? Promise.resolve(),

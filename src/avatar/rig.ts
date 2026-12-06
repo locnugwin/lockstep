@@ -168,6 +168,14 @@ export class MelissaRig {
   /** just above her head, smoothed: where the caption sits */
   capX: number;
   capY: number;
+  /**
+   * While she points: which side of the target she stands on (-1 left, 1 right, 0 not pointing),
+   * the target, and the x her caption should keep to her side of so it does not cover it.
+   */
+  shy = 0;
+  shyX = 0;
+  shyY = 0;
+  shyEdge = 0;
 
   private t = 0;
   private vw: number;
@@ -253,6 +261,14 @@ export class MelissaRig {
   private ptSide = 0;
   private ptSettled = false;
   private ptHand = 1;
+  // the box of the thing the target is on (the replayed legs): she keeps off it
+  private avoidFn: (() => PageRect | null) | null = null;
+  private avOn = false;
+  private fleeing = false;
+  private avX0 = 0;
+  private avX1 = 0;
+  private avY0 = 0;
+  private avY1 = 0;
 
   // the leap between zones
   private lx0 = 0;
@@ -435,10 +451,14 @@ export class MelissaRig {
     return started;
   }
 
-  pointAt(target: (() => PagePoint | null) | null) {
+  /** `avoid` gives the page box of the whole thing the target is on, for her to stand clear of */
+  pointAt(target: (() => PagePoint | null) | null, avoid: (() => PageRect | null) | null = null) {
     if (target && this.actIdle) this.cancel();
     if (!target && this.pointFn) this.idleAt = this.t + 0.5;
     this.pointFn = target;
+    this.avoidFn = target ? avoid : null;
+    this.avOn = false;
+    this.fleeing = false;
     this.ptSeen = false;
     this.ptSide = 0;
     this.ptSettled = false;
@@ -511,6 +531,7 @@ export class MelissaRig {
     p.squint = p.shadowX = p.shadowY = p.step = 0;
     p.happy = t < this.happyUntil ? 1 : 0;
     this.lookOn = false;
+    this.shy = 0;
     for (const side of SIDES) {
       const h = this.hands[side];
       h.tx = h.sign * REST_X;
@@ -523,7 +544,7 @@ export class MelissaRig {
 
     if (this.actIdle && (this.pointFn || !this.idle)) this.cancel();
     if (this.act !== 'none') this.runAct(dt);
-    else if (this.pointFn) this.runPoint();
+    else if (this.pointFn) this.runPoint(dt);
     else if (this.idle) this.runIdle();
 
     // left to herself she stays in her zone (it may have just been resized)
@@ -585,7 +606,7 @@ export class MelissaRig {
       const go = far > 2.5;
       if (!go && this.bounces <= 0) return;
       // a long trip is covered in a few big bounds rather than a dozen little hops
-      if (!this.rolling) this.stride = clamp(far / s / 4, 92, 240);
+      if (!this.rolling) this.stride = this.fleeing ? 240 : clamp(far / s / 4, 92, 240);
       this.rolling = go;
       const reach = this.heavy ? 70 : this.stride;
       const stride = reach * s;
@@ -901,11 +922,17 @@ export class MelissaRig {
 
   // ---------------------------------------------------------------- pointing
 
-  /** Stand beside the target, on the side with more room, and keep a finger and both eyes on it. */
-  private runPoint() {
+  /**
+   * Stand beside the target, on the side with more room, and keep a finger and both eyes on it.
+   * When the target is on something bigger (the avoid box), stand clear of the whole thing and
+   * send the hand out across it instead.
+   */
+  private runPoint(dt: number) {
     let pt: PagePoint | null = null;
+    let box: PageRect | null = null;
     try {
       pt = this.pointFn!();
+      if (this.avoidFn) box = this.avoidFn();
     } catch {
       // the thing she was pointing at has gone
     }
@@ -914,37 +941,97 @@ export class MelissaRig {
       this.ptY = pt.y;
       this.ptSeen = true;
     }
-    if (!this.ptSeen) return;
+    if (box && box.w > 0 && box.h > 0 && Number.isFinite(box.x + box.y + box.w + box.h)) {
+      const x1 = box.x + box.w;
+      const y1 = box.y + box.h;
+      if (!this.avOn) {
+        this.avOn = true;
+        this.avX0 = box.x;
+        this.avX1 = x1;
+        this.avY0 = box.y;
+        this.avY1 = y1;
+      } else {
+        // the box grows at once and shrinks slowly: swinging legs keep the room they have just used
+        const k = ease(1.2, dt);
+        this.avX0 = Math.min(box.x, this.avX0 + (box.x - this.avX0) * k);
+        this.avX1 = Math.max(x1, this.avX1 + (x1 - this.avX1) * k);
+        this.avY0 = Math.min(box.y, this.avY0 + (box.y - this.avY0) * k);
+        this.avY1 = Math.max(y1, this.avY1 + (y1 - this.avY1) * k);
+      }
+    } else this.avOn = false;
+    const seen = this.ptSeen;
+    const boxed = this.avOn;
+    // nothing to point at yet, but she can already get off the thing it will be on
+    if (!seen && !boxed) return;
+
     const p = this.tp;
     const s = this.base;
-    const tx = this.ptX;
-    const ty = this.ptY;
-    // far enough to stand clear of the legs she points into; her floating hand makes up the distance
-    const gap = 236 * s;
-    const roomL = tx - gap - this.ax0;
-    const roomR = this.ax1 - (tx + gap);
-    if (this.ptSide === 0) this.ptSide = roomL >= roomR ? -1 : 1;
+    const tx = seen ? this.ptX : (this.avX0 + this.avX1) / 2;
+    const ty = seen ? this.ptY : this.y - 138 * s;
+    // where she would stand on each side, and how much room the zone leaves there (negative: none).
+    // Clear of a box means her whole body outside it, with a little slack so a swaying box does not chase her.
+    const gap = (boxed ? 150 : 236) * s;
+    const clear = 96 * s;
+    const xl = boxed ? Math.min(tx - gap, this.avX0 - clear) : tx - gap;
+    const xr = boxed ? Math.max(tx + gap, this.avX1 + clear) : tx + gap;
+    const roomL = xl - this.ax0;
+    const roomR = this.ax1 - xr;
+    if (this.ptSide === 0) {
+      // more room wins, with a little loyalty to the side she is already on (no hopping across the thing for nothing)
+      const here = 80 * s;
+      this.ptSide = roomL + (this.x <= xl + here ? here : 0) >= roomR + (this.x >= xr - here ? here : 0) ? -1 : 1;
+      if (roomL >= 0 !== roomR >= 0) this.ptSide = roomL >= 0 ? -1 : 1;
+    }
     // change sides only when this one has run out of room and the other is clearly better
     else if (this.ptSide < 0 ? roomL < 0 && roomR > roomL + 60 : roomR < 0 && roomL > roomR + 60) this.ptSide = -this.ptSide;
-    const sx = clamp(tx + this.ptSide * gap, this.ax0, this.ax1);
+    const beside = (this.ptSide < 0 ? roomL : roomR) >= -12 * s;
+    const sx = clamp(this.ptSide < 0 ? xl : xr, this.ax0, this.ax1);
     let sy = clamp(ty + 138 * s, this.ay0, this.ay1);
-    // no room beside it: stand under it rather than in front of it
-    if (Math.abs(sx - tx) < 72 * s && ty > sy - 250 * s && ty < sy + 12) sy = Math.min(this.ay1, ty + 268 * s);
-    if (!this.ptSettled || Math.hypot(sx - this.destX, sy - this.destY) > 78 * s) {
-      this.destX = sx;
-      this.destY = sy;
-      this.ptSettled = true;
+    if (boxed && !beside) {
+      // no room beside the thing at all: under it if she fits there, else above it
+      if (this.avY1 + 246 * s <= this.ay1) sy = Math.max(sy, this.avY1 + 246 * s);
+      else if (this.avY0 - 16 * s >= this.ay0) sy = Math.min(sy, this.avY0 - 16 * s);
     }
+    // no room beside the target: stand under it rather than in front of it
+    if (Math.abs(sx - tx) < 72 * s && ty > sy - 250 * s && ty < sy + 12) sy = Math.min(this.ay1, ty + 268 * s);
+    if (boxed && beside && this.x + 72 * s > this.avX0 && this.x - 72 * s < this.avX1) {
+      // she is standing on the thing: straight out sideways in one big bound, before anything else
+      if (!this.fleeing || Math.abs(sx - this.destX) > 40 * s) {
+        this.fleeing = true;
+        this.rolling = false;
+        this.destX = sx;
+        this.destY = this.hop === 2 ? this.hy1 : this.y;
+      }
+      this.ptSettled = false;
+    } else {
+      this.fleeing = false;
+      // she stays put while the target wanders a little, but never where the thing has grown into her
+      const crowded = boxed && beside && this.destX + 72 * s > this.avX0 && this.destX - 72 * s < this.avX1;
+      if (!this.ptSettled || crowded || Math.hypot(sx - this.destX, sy - this.destY) > 78 * s) {
+        this.destX = sx;
+        this.destY = sy;
+        this.ptSettled = true;
+      }
+    }
+    p.ext += Math.sin(this.t * 4.4) * 1.8;
+    if (!seen) return;
+
     const dx = tx - this.x;
     if (Math.abs(dx) > 14 * this.scale) this.ptHand = sign(dx);
     if (Math.abs(dx) > 26 * this.scale) this.face = sign(dx);
     const h = this.ptHand < 0 ? this.hands.l : this.hands.r;
     this.reach(h, tx, ty);
     h.point = 1;
-    h.reach = 196;
-    h.stop = 46;
+    // standing clear of a box, the hand flies out across it as far as the target is
+    h.reach = boxed ? 640 : 196;
+    // the fingertip stops a little short, so a glowing joint stays in view
+    h.stop = 60;
     this.lookAt(tx, ty);
-    p.ext += Math.sin(this.t * 4.4) * 1.8;
+    // for the caption: keep to her side of the target (and of the whole thing, when there is one)
+    this.shy = -this.ptHand;
+    this.shyX = tx;
+    this.shyY = ty;
+    this.shyEdge = this.shy < 0 ? (boxed ? Math.min(this.avX0, tx - 28) : tx - 28) : boxed ? Math.max(this.avX1, tx + 28) : tx + 28;
   }
 
   // ---------------------------------------------------------------- idling
@@ -1444,7 +1531,9 @@ export class MelissaRig {
 
     // the caption rides above her head (or her hands, when they are up there): it follows her
     // about, but not every little hop
-    const top = Math.min(this.chestY - 80, this.hands.l.y - 20, this.hands.r.y - 20);
+    // (a hand that has flown off to point or pull does not count)
+    const { l, r } = this.hands;
+    const top = Math.min(this.chestY - 80, l.aim ? 0 : l.y - 20, r.aim ? 0 : r.y - 20);
     const headX = this.x + (c.ox + this.chestX * 0.6) * s;
     const headY = this.y + (top - GROUND + c.oy - c.air * 0.55) * s;
     this.capX += (headX - this.capX) * ease(9, dt);
