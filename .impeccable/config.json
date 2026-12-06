@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "src/live/PlanPanel.tsx"
+        ],
+        "createdAt": "2026-12-06T07:31:54.616Z",
+        "reason": "assistant: .pp-rail is a functional drawer grab rail with a grip (the avatar's hand drags the panel by it), specified in the build brief; not a decorative side accent"
+      }
+    ]
+  }
+}
