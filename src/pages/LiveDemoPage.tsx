@@ -5,6 +5,7 @@ import { getProfile, streamLiveDebrief } from '@/coach/client';
 import { CAPTURE_SECONDS, COUNTDOWN_SECONDS, SafetyWatch, checkPosition, lines, type SafetyEvent } from '@/coach/liveCoach';
 import type { DebriefStep, DebriefStreamLine, PlanCard } from '@/coach/liveDebriefTypes';
 import { CameraTile } from '@/live/CameraTile';
+import { Celebration } from '@/live/Celebration';
 import { Melissa } from '@/live/Melissa';
 import { PlanPanel } from '@/live/PlanPanel';
 import SimStage from '@/live/SimStage';
@@ -40,6 +41,8 @@ type Stage =
 
 /** enough walking to be worth reviewing when a capture ends early */
 const MIN_REVIEW_S = 10;
+/** once she has finished a step of the debrief, how long before it moves on by itself */
+const AUTO_NEXT_MS = 3000;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 const pick = <T,>(list: T[], n: number) => list[n % list.length];
@@ -135,6 +138,7 @@ export default function LiveDemoPage() {
 
   // ---------- her voice ----------
   const [muted, setMuted] = useState(false);
+  const mutedRef = useRef(false);
   const talking = useRef(0);
   const say = useCallback(async (text: string, tone?: 'worry') => {
     talking.current++;
@@ -191,15 +195,19 @@ export default function LiveDemoPage() {
   const watch = useRef(new SafetyWatch());
   const moments = useRef<SafetyEvent[]>([]);
   const saidDuring = useRef(new Set<number>());
-  /** 3-2-1, then the 30 seconds */
+  /** "Your turn!", then three, two, one said in time with the numbers, then the 30 seconds */
   const countIn = useCallback(async () => {
     const id = ++run.current;
+    setCount(0);
     go('countdown');
-    void say(lines.yourTurn);
     void melissa.current?.perform('cheer', 1200);
-    for (let left = COUNTDOWN_SECONDS; left >= 1; left--) {
-      setCount(left);
-      await sleep(1000);
+    await say(lines.yourTurn);
+    if (run.current !== id) return;
+    for (let i = 0; i < COUNTDOWN_SECONDS; i++) {
+      setCount(COUNTDOWN_SECONDS - i);
+      const beat = sleep(1000);
+      void say(lines.count[i] ?? String(COUNTDOWN_SECONDS - i));
+      await beat;
       if (run.current !== id) return;
     }
     watch.current = new SafetyWatch();
@@ -219,6 +227,8 @@ export default function LiveDemoPage() {
     if (s !== 'intro' && s !== 'ready') return;
     const id = ++run.current;
     go('demo');
+    // have the countdown's words ready so each lands on its number
+    for (const line of [lines.yourTurn, ...lines.count, lines.off]) melissa.current?.prefetch(line);
     const spoken = say(lines.demo);
     await melissa.current?.walkBars();
     if (run.current !== id) return;
@@ -250,6 +260,25 @@ export default function LiveDemoPage() {
   const [active, setActive] = useState<number | null>(null);
   const [doneCards, setDoneCards] = useState<number[]>([]);
   const [shown, setShown] = useState<DebriefStep | null>(null);
+  /** she has finished the step she is on: Next appears, and the debrief moves on by itself soon after */
+  const [stepDone, setStepDone] = useState(false);
+  const [party, setParty] = useState(false);
+
+  /** the sound of the plan panel being dragged in */
+  const scrapeSound = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    const audio = new Audio('/sounds/concrete.mp3');
+    audio.preload = 'auto';
+    audio.volume = 0.8;
+    scrapeSound.current = audio;
+    return () => audio.pause();
+  }, []);
+  const scrape = useCallback(() => {
+    const audio = scrapeSound.current;
+    if (!audio || mutedRef.current) return;
+    audio.currentTime = 0;
+    void audio.play().catch(() => {});
+  }, []);
 
   /** the plan panel in its place on the right, whatever it was doing */
   const dockPanel = useCallback(() => {
@@ -289,6 +318,7 @@ export default function LiveDemoPage() {
       atRef.current = i;
       setAt(i);
       setShown(step);
+      setStepDone(false);
       // read the next line ahead so there is no gap after Next
       const next = steps.current[i + 1];
       if (next) m.prefetch(next.say);
@@ -347,8 +377,14 @@ export default function LiveDemoPage() {
           // tow() is given where her HAND goes; she stands a little below and beside it
           const grip = box.y + box.h - 12 - NEXT_BAR - 160;
           const spoken = say(step.say);
+          let dragging = false;
           await m.tow({ x: box.x + box.w - 30, y: grip }, { x: Math.max(box.x + 130, dock - 14), y: grip }, (hand) => {
             if (!live()) return;
+            // the panel scrapes across the floor as she hauls it in
+            if (!dragging) {
+              dragging = true;
+              scrape();
+            }
             // (Tailwind's translate-x-* sets the `translate` property, so follow her hand with the same one)
             panel.style.transition = 'none';
             panel.style.translate = `${Math.max(0, hand.x + 10 - dock)}px 0`;
@@ -366,13 +402,17 @@ export default function LiveDemoPage() {
         await spoken;
         if (live()) setDoneCards((d) => (d.includes(step.index) ? d : [...d, step.index]));
       } else {
+        setParty(true);
         void m.perform('cheer', 1600);
         await say(step.say);
         if (live()) go('done');
       }
-      if (live()) m.setIdle(true);
+      if (live()) {
+        m.setIdle(true);
+        setStepDone(true);
+      }
     },
-    [say, go, dockPanel, bodyBox],
+    [say, go, dockPanel, bodyBox, scrape],
   );
 
   /** play step i, or wait for it (she thinks) when the server has not sent it yet */
@@ -416,6 +456,12 @@ export default function LiveDemoPage() {
     melissa.current?.stop();
     showStep(atRef.current + 1);
   }, [showStep]);
+  // a step that has been said moves on by itself after a moment (Next or Space is still quicker)
+  useEffect(() => {
+    if (stage !== 'debrief' || !stepDone) return;
+    const id = setTimeout(next, AUTO_NEXT_MS);
+    return () => clearTimeout(id);
+  }, [stage, stepDone, at, next]);
 
   // ---------- the end of the walk ----------
   const finish = useCallback(async () => {
@@ -529,6 +575,9 @@ export default function LiveDemoPage() {
     setPanelIn(false);
     setActive(null);
     setShown(null);
+    setStepDone(false);
+    setParty(false);
+    scrapeSound.current?.pause();
     setRecording(null);
     const id = run.current;
     go('ready');
@@ -631,9 +680,15 @@ export default function LiveDemoPage() {
                 ))}
               </ol>
               {stage === 'debrief' ? (
-                <button onClick={next} className="rounded-full bg-white px-6 py-2.5 text-base font-semibold whitespace-nowrap text-ink shadow-lg transition hover:bg-frost focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95">
-                  Next <span className="ml-1 text-xs font-normal text-ink-soft">Space</span>
-                </button>
+                stepDone && (
+                  <button key={at} onClick={next} className="relative animate-fade-in overflow-hidden rounded-full bg-white px-6 py-2.5 text-base font-semibold whitespace-nowrap text-ink shadow-lg transition [animation-duration:250ms] hover:bg-frost focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95">
+                    {/* fills up over the three seconds before it moves on by itself */}
+                    <span aria-hidden className="absolute inset-0 origin-left animate-fill bg-frost/60 motion-reduce:hidden" />
+                    <span className="relative">
+                      Next <span className="ml-1 text-xs font-normal text-ink-soft">Space</span>
+                    </span>
+                  </button>
+                )
               ) : (
                 <button onClick={() => void again()} className="rounded-full bg-white px-6 py-2.5 text-base font-semibold whitespace-nowrap text-ink shadow-lg transition hover:bg-frost focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95">
                   Walk again
@@ -682,6 +737,8 @@ export default function LiveDemoPage() {
         <button
           onClick={() => {
             melissa.current?.setMuted(!muted);
+            mutedRef.current = !muted;
+            if (!muted) scrapeSound.current?.pause();
             setMuted(!muted);
           }}
           aria-pressed={muted}
@@ -694,6 +751,8 @@ export default function LiveDemoPage() {
           {muted ? 'Unmute' : 'Mute'}
         </button>
       </div>
+
+      {party && <Celebration onDone={() => setParty(false)} />}
 
       {/* avatar picker and voice tuning: press "s". (The moves it lists are the boxed avatars'; Melissa
           here acts out the ones she knows.) */}
@@ -716,7 +775,7 @@ const clock = (t: number) => `0:${String(Math.floor(t)).padStart(2, '0')}`;
 function CameraOverlay({ stage, count, elapsed, checking, onStop }: { stage: Stage; count: number; elapsed: number; checking: boolean; onStop: () => void }) {
   return (
     <div className="pointer-events-none absolute inset-0">
-      {stage === 'countdown' && (
+      {stage === 'countdown' && count > 0 && (
         <div className="absolute inset-0 grid place-items-center">
           <span key={count} className="grid size-52 animate-rise-in place-items-center rounded-full bg-black/55 text-[8.5rem] leading-none font-bold text-white backdrop-blur-sm [animation-duration:300ms]">
             {count}

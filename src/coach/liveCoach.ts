@@ -76,7 +76,9 @@ export const lines = {
   /** on /live, after the thumbs up: she walks a set of parallel bars to show what is wanted */
   demo: "Got it! Here's the idea. Walk to the end, turn around, and come back, just like this. Nice and easy, at your own pace.",
   /** then the 3-2-1 */
-  yourTurn: 'Your turn! Starting in three, two, one.',
+  yourTurn: 'Your turn!',
+  /** said one a second, each with its number on the screen */
+  count: ['Three.', 'Two.', 'One.'],
   go: 'Go ahead and walk, nice and natural, at your usual pace. Turn around whenever you need to.',
   /** the start of the walk on /live (the demo has already explained it) */
   off: 'Off you go! Nice and natural, and turn around whenever you need to.',
