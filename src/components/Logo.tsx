@@ -12,7 +12,7 @@ const LETTERS = [
     return (
       <svg viewBox="70 55 3721 1000" role="img" aria-label="Lockstep" className={className}>
         {/* The "L": swings in from the hip and plants its foot */}
-        <g className="origin-[173px_100px] animate-step-in [transform-box:view-box] motion-reduce:animate-none">
+        <g data-boop="leg" className="origin-[173px_100px] animate-step-in [transform-box:view-box] motion-reduce:animate-none">
           {/* socket */}
           <path className="fill-tide" d="M96 92 C128 112 200 108 250 70 C262 150 252 250 224 345 Q218 372 196 380 L150 380 Q128 372 122 345 C100 262 88 172 96 92 Z"/>
           <path fill="none" stroke="white" strokeOpacity=".55" strokeWidth="9" strokeLinecap="round" d="M120 140 C119 200 128 262 143 320"/>
@@ -36,7 +36,8 @@ const LETTERS = [
         {LETTERS.map((letter, i) => (
           <g
             key={i}
-            className="animate-rise-in motion-reduce:animate-none"
+            data-boop="letter"
+            className="origin-bottom animate-rise-in [transform-box:fill-box] motion-reduce:animate-none"
             style={{ animationDelay: `${750 + i * 90}ms` }}
           >
             <path className="fill-ink" transform={letter.transform} d={letter.d} />
