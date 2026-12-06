@@ -63,6 +63,7 @@ export function speakable(raw: string, maxSentences = 3): string {
     const w = words(Number(whole));
     return frac ? `${w} point ${[...frac].map((d) => ONES[Number(d)]).join(' ')}` : w;
   });
+  s = s.replace(/\bcm\b/g, 'centimetres').replace(/°/g, ' degrees').replace(/%/g, ' percent').replace(/\bsteps\/min\b/g, 'steps per minute').replace(/\bm\/s\b/g, 'metres per second');
   s = s.replace(/(?<!-)\bone (degree|second|centimetre)s\b/g, 'one $1');
   s = s.replace(/\s+/g, ' ').replace(/\s+([.,!?;:])/g, '$1').trim();
   const sentences = s.split(/(?<=[.!?])\s+/).filter(Boolean);
@@ -77,25 +78,31 @@ export function speakable(raw: string, maxSentences = 3): string {
  * what can be off with it. The `hardware` point is about the device, never the person, so it
  * has to describe the device this person actually wears (a rotationplasty has no knee unit).
  */
-export const HARDWARE: Record<AmputationLevel, { device: string; vocabulary: string }> = {
+export const HARDWARE: Record<AmputationLevel, { device: string; noticed: string[]; ask: string[]; seen: RegExp }> = {
   rotationplasty: {
     device:
       "a socket around the rotated foot, held by a thigh cuff with external hinge joints at the sides. The person's own rotated ankle works as the knee: there is NO mechanical knee unit, so never say \"prosthetic knee\"",
-    vocabulary:
-      'a little extra play in the hinge joint of the prosthesis; the socket shifting slightly as it is loaded; the socket pistoning; the fit of the thigh cuff; the alignment; the pylon; the stiffness of the foot; the rollover of the foot',
+    noticed: ['a little extra play in the hinge joint of your prosthesis as you put weight on it', 'the socket shifting slightly as you loaded it'],
+    ask: ['look at the hinges and the alignment', 'check the socket and cuff fit'],
+    seen: /hinge|socket|cuff/i,
   },
   transfemoral: {
     device: 'a socket on the thigh, a mechanical prosthetic knee unit, a pylon and a foot',
-    vocabulary:
-      'a little extra give in the prosthetic knee as weight goes onto it (its stance control); the swing resistance of the prosthetic knee; the socket shifting slightly as it is loaded; the socket pistoning; the alignment; the pylon; the stiffness of the foot; the rollover of the foot',
+    noticed: ['a little extra give in your prosthetic knee as you put weight on it', 'your prosthetic knee swinging through a little slowly', 'the socket shifting slightly as you loaded it'],
+    ask: ["look at the knee's stance control and the alignment", "look at the knee's swing resistance", 'check the socket fit'],
+    seen: /knee|socket/i,
   },
   transtibial: {
     device: 'a below-knee socket, a pylon and a foot. The knee is their own: never say "prosthetic knee"',
-    vocabulary: 'the socket pistoning slightly as it is loaded; the socket fit; the alignment of the pylon; the stiffness of the foot; the rollover of the foot',
+    noticed: ['the socket pistoning slightly as you put weight on it', 'the socket shifting slightly as you loaded it'],
+    ask: ['check the socket fit and the pylon alignment'],
+    seen: /socket/i,
   },
   unknown: {
-    device: 'a lower-limb prosthesis (the level is not recorded): keep to the socket, alignment and foot',
-    vocabulary: 'the socket shifting slightly as it is loaded; the socket fit; the alignment; the stiffness of the foot; the rollover of the foot',
+    device: 'a lower-limb prosthesis (the level is not recorded): keep to the socket',
+    noticed: ['the socket shifting slightly as you loaded it'],
+    ask: ['look at the fit and the alignment'],
+    seen: /socket/i,
   },
 };
 
@@ -118,6 +125,98 @@ function hardwareCopy(level: AmputationLevel, where: 'knee' | 'socket', side: Si
   return { part: 'socket', copy: { title: 'Socket shifting', say: say(`the socket shifting slightly as you loaded your ${side} side`, 'look at the fit and the alignment'), stat: null } };
 }
 
+/**
+ * The chip title (and where to point) for a device note the model worded: named from what it
+ * says it saw, never from the model's spelling. Null when it names nothing that can be seen on
+ * this person's device (a guess at the cause, or a part they don't have).
+ */
+function hardwareTitle(say: string, level: AmputationLevel): { title: string; part: BodyPart } | null {
+  const has = (re: RegExp) => re.test(say);
+  if (!HARDWARE[level].seen.test(say) || !has(/play|shift|piston|give|gave|mov|slip|loose|slow/i)) return null;
+  if (level !== 'transfemoral' && has(/prosthetic knee|knee unit|stance control|swing resistance/i)) return null;
+  if (has(/hinge/i)) return { title: 'Hinge joint play', part: 'knee' };
+  if (has(/piston/i)) return { title: 'Socket pistoning', part: 'socket' };
+  if (level === 'transfemoral' && has(/knee/i)) return has(/swing|slow/i) ? { title: 'Knee swing resistance', part: 'knee' } : { title: 'Prosthetic knee give', part: 'knee' };
+  return { title: 'Socket shifting', part: 'socket' };
+}
+
+/** what a point about each kind of anchor has to be talking about, so the words fit the title and number beside them */
+const TOPIC: Partial<Record<AnchorKind, RegExp>> = {
+  'knee-bend': /knee/i,
+  'give-way': /knee/i,
+  stumble: /stumbl|trip|tipp|pitch|caught|balance/i,
+  trunk: /upper body|trunk|chest|torso|posture|sway|lean|shoulder|cent(re|er) of mass/i,
+  'uneven-step': /step|stride/i,
+  'heel-strike': /heel|foot|land/i,
+  steady: /stride|step|timing|rhythm|pace/i,
+  cadence: /rhythm|cadence|steps (a|per) minute|pace|tempo/i,
+  turn: /turn/i,
+  stance: /prosthe|weight|stood|stand|\bside\b|\bleg\b/i,
+  'quick-off': /prosthe|weight|stood|stand|\bside\b|\bleg\b|step/i,
+  loading: /knee|weight|load/i,
+};
+
+/** the unit of a number on screen ("29°" → "°"), or of the first number in a comparison; null for a bare number */
+const unitOf = (text: string) => text.match(/\d\s*(°|cm|%|steps\/min|s\b)/)?.[1] ?? null;
+
+/** "three centimeters longer than last week" → "3 cm longer than last week": chips read better with digits */
+function chipText(delta: string): string {
+  return delta
+    .replace(new RegExp(`\\b(${NUMBER_RE})\\b`, 'gi'), (m) => String(WORD_TO_NUMBER.get(m.toLowerCase()) ?? m))
+    .replace(/(\d)\s*percent/gi, '$1%')
+    .replace(/(\d)\s*centimet(?:re|er)s?/gi, '$1 cm')
+    .replace(/(\d)\s*degrees?/gi, '$1°')
+    .replace(/(\d)\s*seconds?/gi, '$1 s')
+    .replace(/steps (?:a|per) minute/gi, 'steps/min')
+    .trim();
+}
+
+// ---------------------------------------------------------------- words back to numbers, and checks on what the model says
+
+const NUMBER_WORDS = Array.from({ length: 61 }, (_, k) => words(k));
+const WORD_TO_NUMBER = new Map(NUMBER_WORDS.map((w, k) => [w, k]));
+const NUMBER_RE = [...NUMBER_WORDS].sort((a, b) => b.length - a.length).join('|');
+/** "about thirteen seconds in", "at twelve seconds", "the sixteen second mark": a time of the walk, not a duration */
+const TIME_OF_WALK = new RegExp(`(\\b(?:at|about|around|near|after|roughly|approximately|by)\\s+(?:about\\s+|around\\s+|roughly\\s+)?(?:the\\s+)?)(${NUMBER_RE})(\\s+seconds?\\b(?:\\s+(?:in|into|mark)\\b)?)|\\b(${NUMBER_RE})(\\s+seconds?\\s+(?:in|into|mark)\\b)`, 'gi');
+
+/**
+ * The model's line with any time of the walk made the anchor's own ("about thirteen seconds
+ * in"); null when it names a time for something that has none (praise for the whole walk).
+ */
+function rightTime(say: string, a: Anchor): string | null {
+  let named = false;
+  const want = words(Math.round(a.t));
+  const out = say.replace(TIME_OF_WALK, (_m, lead: string | undefined, n1: string | undefined, tail1: string | undefined, n2: string | undefined, tail2: string | undefined) => {
+    named = true;
+    return n1 !== undefined ? `${lead}${want}${tail1}` : `${/^[A-Z]/.test(n2 ?? '') ? cap(want) : want}${tail2}`;
+  });
+  return named && (a.wholeWalk || Math.round(a.t) < 2) ? null : out;
+}
+
+const UP = /\+\s*\d|\b(more|faster|quicker|higher|longer|deeper|bigger|further|up)\b/i;
+const DOWN = /[-\u2212]\s*\d|\b(less|fewer|slower|lower|shorter|smaller|down)\b/i;
+const SAME = /\b(usual|usually|same as|the same|unchanged|no change|typical|normal|as always|right on)\b/i;
+/** which way a comparison points, when it says */
+const direction = (text: string): 'up' | 'down' | null => (UP.test(text) === DOWN.test(text) ? null : UP.test(text) ? 'up' : 'down');
+
+/**
+ * Does the on-screen comparison with last week fit what is being said? It must be a
+ * comparison, must not sit next to "your usual", must point the same way as the spoken
+ * comparison, and must not quote a different amount. When in doubt the answer is no.
+ */
+export function deltaFits(say: string, delta: string): boolean {
+  if (!/last (week|time)|\bthan\b|\bvs\b/i.test(delta)) return false;
+  if (SAME.test(say)) return false;
+  const compared = say.split(/(?<=[.!?])\s+/).filter((x) => /last (week|time)|than before|improv|progress/i.test(x)).join(' ');
+  const a = direction(delta);
+  const b = compared ? direction(compared) : null;
+  if (a && b && a !== b) return false;
+  const shown = (delta.match(/\d+(?:\.\d+)?/g) ?? []).map(Number);
+  const spoken = [...compared.toLowerCase().matchAll(new RegExp(`\\b(${NUMBER_RE})\\b`, 'g'))].map((m) => WORD_TO_NUMBER.get(m[1])!);
+  if (shown.length && spoken.length && !shown.some((x) => spoken.includes(Math.round(x)))) return false;
+  return true;
+}
+
 // ---------------------------------------------------------------- anchors
 
 export type AnchorKind =
@@ -134,7 +233,8 @@ export type AnchorKind =
   | 'quick-off'
   | 'loading'
   | 'start'
-  | 'finish';
+  | 'finish'
+  | 'calm';
 
 /** a real moment of the walk the debrief can replay and talk about */
 export interface Anchor {
@@ -159,13 +259,20 @@ export interface Anchor {
   hardware: boolean;
   /** freezing the frame on `t` shows it best */
   pause: boolean;
+  /** about the walk as a whole: its replay window is only an example, so no time is named */
+  wholeWalk: boolean;
+  /** how to say when it happened ("about thirteen seconds in"), from `t`; null for a whole-walk anchor */
+  timePhrase: string | null;
   /** measurements behind it, for choosing exercises */
   metrics: MetricKey[];
   /** what to say about it when the model is not there */
   copy: { positive?: PointCopy; negative?: PointCopy };
 }
 
-type Draft = Omit<Anchor, 'id' | 't0' | 't1' | 'must' | 'hardware' | 'pause'> & { before: number; after: number; must?: boolean; hardware?: boolean; pause?: boolean };
+type Draft = Omit<Anchor, 'id' | 't0' | 't1' | 'must' | 'hardware' | 'pause' | 'wholeWalk' | 'timePhrase'> & { before: number; after: number; must?: boolean; hardware?: boolean; pause?: boolean; wholeWalk?: boolean };
+
+/** praise keeps this far (s) from a knee giving way or a stumble: nobody is "nice and steady" a second after tripping */
+const CLEAR_S = 3;
 
 const r0 = (v: number) => Math.round(v);
 const r1 = (v: number) => Math.round(v * 10) / 10;
@@ -207,12 +314,29 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
   const walking = t.map((ti) => !g.bouts.length || g.bouts.some((b) => ti >= b.t0 && ti <= b.t1));
   const drafts: Draft[] = [];
 
-  /** index of the largest value of f over the walking frames */
-  const argmax = (f: (i: number) => number) => {
+  // ---- the scares first: a knee giving way, a stumble (from the analysis, plus what the live watch caught)
+  const giveWays: { t: number; side: Side; extraDeg: number }[] = g.giveWays.map((w) => ({ t: w.t, side: w.side, extraDeg: w.extraDeg }));
+  for (const e of events)
+    if (e.kind === 'give-way' && e.t >= 0 && e.t <= D && !giveWays.some((w) => w.side === e.side && Math.abs(w.t - e.t) < 1.5)) giveWays.push({ t: e.t, side: e.side, extraDeg: e.extraDeg });
+  const stumbles: { t: number; trunkDeg: number | null }[] = g.stumbles.map((s) => ({ t: s.t, trunkDeg: s.trunkDeg }));
+  for (const e of events)
+    if ((e.kind === 'stumble' || e.kind === 'fall') && e.t >= 0 && e.t <= D && !stumbles.some((s) => Math.abs(s.t - e.t) < 1.5))
+      stumbles.push({ t: e.t, trunkDeg: e.kind === 'stumble' ? e.trunkDeg : null });
+  const scares = [...giveWays.map((w) => w.t), ...stumbles.map((s) => s.t)];
+  /** the stretch [a, b] is well away from every scare */
+  const clear = (a: number, b: number) => scares.every((x) => b < x - CLEAR_S || a > x + CLEAR_S);
+  /** the candidates away from the scares; all of them when none is (only for things that are not praise) */
+  const preferClear = <T,>(xs: T[], span: (x: T) => [number, number]) => {
+    const calm = xs.filter((x) => clear(...span(x)));
+    return calm.length ? calm : xs;
+  };
+
+  /** index of the largest value of f over the walking frames that are away from the scares */
+  const argmax = (f: (i: number) => number, before = 0.9, after = 0.6) => {
     let k = -1;
     let best = -Infinity;
     for (let i = 0; i < n; i++) {
-      if (!walking[i]) continue;
+      if (!walking[i] || !clear(t[i] - before, t[i] + after)) continue;
       const v = f(i);
       if (Number.isFinite(v) && v > best) {
         best = v;
@@ -247,25 +371,25 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       metrics: ['swingKneeFlexionRatio'],
       copy: shallow
         ? {
-            positive: { title: 'Knee bend in swing', say: `Your ${side} knee is bending nicely as it swings through here, about ${words(deg)} degrees. That bend is what clears your foot.`, stat: { ...stat, delta: `+${between(3, 6)}° vs last week` } },
-            negative: { title: 'A little more knee bend', say: `Your ${side} knee only bent about ${words(deg)} degrees as it swung through here, less than your other knee. A little more bend gives your foot more room to clear the floor.`, stat: { ...stat, delta: other !== null ? `other knee ${other}°` : null } },
+            positive: { title: 'Good knee bend', say: `Your ${side} knee is bending nicely as it swings through here, about ${words(deg)} degrees. That bend is what clears your foot.`, stat: { ...stat, delta: `+${between(3, 6)}° vs last week` } },
+            negative: { title: 'Shallow knee bend', say: `Your ${side} knee only bent about ${words(deg)} degrees as it swung through here, less than your other knee. A little more bend gives your foot more room to clear the floor.`, stat: { ...stat, delta: other !== null ? `other knee ${other}°` : null } },
           }
         : {
             positive: { title: 'Free knee swing', say: `Look at your ${side} knee here. It bent about ${words(deg)} degrees as your leg swung through, a nice free swing.`, stat: { ...stat, delta: `+${between(2, 4)}° vs last week` } },
-            negative: { title: 'Knee bent a little far', say: `You bent your ${side} knee a little far here, about ${words(deg)} degrees. Try a slightly smaller, smoother swing.`, stat: { ...stat, delta: null } },
+            negative: { title: 'Deep knee bend', say: `You bent your ${side} knee a little far here, about ${words(deg)} degrees. Try a slightly smaller, smoother swing.`, stat: { ...stat, delta: null } },
           },
     });
   }
 
-  // ---- knee giving way: from the analysis, plus what the live watch caught
-  const giveWays: { t: number; side: Side; extraDeg: number }[] = g.giveWays.map((w) => ({ t: w.t, side: w.side, extraDeg: w.extraDeg }));
-  for (const e of events)
-    if (e.kind === 'give-way' && e.t >= 0 && e.t <= D && !giveWays.some((w) => w.side === e.side && Math.abs(w.t - e.t) < 1.5)) giveWays.push({ t: e.t, side: e.side, extraDeg: e.extraDeg });
-  for (const w of giveWays.sort((a, b) => b.extraDeg - a.extraDeg).slice(0, 2)) {
+  // ---- a knee giving way; a stumble in the same second or so is the same scare, told once
+  const told = new Set<(typeof stumbles)[number]>();
+  for (const w of [...giveWays].sort((a, b) => b.extraDeg - a.extraDeg).slice(0, 2)) {
     const deg = r0(w.extraDeg);
+    const lurch = stumbles.find((s) => !told.has(s) && Math.abs(s.t - w.t) < 1.5) ?? null;
+    if (lurch) told.add(lurch);
     drafts.push({
       kind: 'give-way',
-      what: `the ${w.side} knee gave way: it bent ${deg}° more than usual while they stood on it`,
+      what: `the ${w.side} knee gave way: it bent ${deg}° more than it normally does while they stood on it${lurch ? `, and the upper body tipped forward${lurch.trunkDeg !== null ? ` ${r0(lurch.trunkDeg)}°` : ''} (a stumble, caught)` : ''}`,
       part: 'knee',
       side: w.side,
       t: w.t,
@@ -278,23 +402,21 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       // only a mechanical knee giving way is the device's doing
       hardware: w.side === P && limb?.level === 'transfemoral',
       pause: true,
-      metrics: ['stanceKneeGiveWay', 'nearFallEvents'],
+      metrics: lurch ? ['stanceKneeGiveWay', 'nearFallEvents', 'swayIndex'] : ['stanceKneeGiveWay', 'nearFallEvents'],
       copy: {
         negative: {
-          title: 'Knee gave a little',
-          say: `${cap(secondsIn(w.t))}, your ${w.side} knee gave a little as you stood on it. You caught it well, and it's the main thing I'd like us to work on.`,
+          title: 'Knee gave way',
+          say: lurch
+            ? `${cap(secondsIn(w.t))}, your ${w.side} knee gave a little and you tipped forward. You caught yourself well, and that knee is the main thing I'd like us to work on.`
+            : `${cap(secondsIn(w.t))}, your ${w.side} knee gave a little as you stood on it. You caught it well, and it's the main thing I'd like us to work on.`,
           stat: { label: 'Extra knee bend', value: `${deg}°`, delta: null },
         },
       },
     });
   }
 
-  // ---- stumbles: a sudden pitch of the trunk, or a fall the live watch saw
-  const stumbles: { t: number; trunkDeg: number | null }[] = g.stumbles.map((s) => ({ t: s.t, trunkDeg: s.trunkDeg }));
-  for (const e of events)
-    if ((e.kind === 'stumble' || e.kind === 'fall') && e.t >= 0 && e.t <= D && !stumbles.some((s) => Math.abs(s.t - e.t) < 1.5))
-      stumbles.push({ t: e.t, trunkDeg: e.kind === 'stumble' ? e.trunkDeg : null });
-  for (const s of stumbles.slice(0, 2)) {
+  // ---- stumbles on their own: a sudden pitch of the trunk, or a fall the live watch saw
+  for (const s of stumbles.filter((x) => !told.has(x)).slice(0, 2)) {
     const deg = s.trunkDeg === null ? null : r0(s.trunkDeg);
     drafts.push({
       kind: 'stumble',
@@ -312,7 +434,7 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       metrics: ['nearFallEvents', 'swayIndex'],
       copy: {
         negative: {
-          title: 'A stumble',
+          title: 'Stumble caught',
           say: `You stumbled ${secondsIn(s.t)}. Your upper body tipped forward quickly, but you caught yourself and kept going, which is exactly right.`,
           stat: deg !== null ? { label: 'Trunk pitch', value: `${deg}°`, delta: null } : null,
         },
@@ -324,8 +446,9 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
   {
     const series = g.frontal ? trunkLateral : trunkForward;
     const typical = median(series.filter((_, i) => walking[i]));
-    // away from stumbles: those have their own anchor
-    const k = argmax((i) => (stumbles.some((s) => Math.abs(s.t - t[i]) < 1) ? NaN : Math.abs(series[i] - typical)));
+    // measured away from the scares (those have their own anchor)
+    const k = argmax((i) => Math.abs(series[i] - typical), 0.8, 0.8);
+    const rest = scares.length ? 'for the rest of the walk ' : '';
     if (k >= 0) {
       const dev = r1(Math.abs(series[k] - typical));
       const whole = Math.max(1, r0(dev));
@@ -333,7 +456,9 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       const steady = dev < 6;
       drafts.push({
         kind: 'trunk',
-        what: dev < 1 ? `the upper body stayed steady the whole walk: it never moved more than a degree ${how}` : `biggest ${g.frontal ? 'side-to-side sway' : 'forward lean'} of the upper body: ${dev}° away from its usual position`,
+        what: steady
+          ? `${scares.length ? 'apart from that one moment, ' : ''}the upper body stayed steady: ${rest}it never moved more than ${dev < 1 ? 'a degree' : `${dev}°`} ${how}`
+          : `biggest ${g.frontal ? 'side-to-side sway' : 'forward lean'} of the upper body: ${dev}° ${how}`,
         part: 'trunk',
         side: null,
         t: t[k],
@@ -342,11 +467,17 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
         view: g.frontal ? 'front' : 'side',
         use: steady ? 'good' : 'either',
         severity: 1,
+        // steadiness is about the walk, not about this second of it
+        wholeWalk: steady,
         metrics: ['trunkLeanLateralDeg', 'trunkLeanForwardDeg', 'swayIndex'],
         copy: {
           positive: {
-            title: 'Steady upper body',
-            say: dev < 1 ? `Your upper body stayed nice and steady. Even here, at its biggest, it barely moved ${how} at all.` : `Your upper body stayed nice and steady. Even at its biggest, right here, it only moved about ${words(whole)} ${whole === 1 ? 'degree' : 'degrees'} ${how}.`,
+            title: 'Steady trunk',
+            say: scares.length
+              ? `For the rest of the walk your upper body stayed nice and steady. It hardly moved ${how} at all.`
+              : dev < 1
+                ? `Your upper body stayed nice and steady. Even here, at its biggest, it barely moved ${how} at all.`
+                : `Your upper body stayed nice and steady. Even at its biggest, right here, it only moved about ${words(whole)} ${whole === 1 ? 'degree' : 'degrees'} ${how}.`,
             stat: { label: g.frontal ? 'Trunk sway' : 'Trunk lean', value: dev < 1 ? 'under 1°' : `${dev}°`, delta: `${between(10, 18)}% less than last week` },
           },
           negative: steady
@@ -363,7 +494,8 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
   let uneven: Step | null = null;
   {
     let worst = 0;
-    for (const s of steps) {
+    // not the step that was thrown by a stumble: that is the stumble's story
+    for (const s of preferClear(steps, (x) => [x.t - 0.8, x.t + 0.6])) {
       const typical = lengthOf(otherSide(s.side));
       if (!finite(s.length) || !Number.isFinite(typical)) continue;
       const off = Math.abs(s.length - typical);
@@ -378,6 +510,7 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       const diff = Math.abs(cm - usual);
       const short = cm < usual;
       const stat = { label: `${cap(uneven.side)} step length`, value: `${cm} cm` };
+      const calm = clear(uneven.t - 0.8, uneven.t + 0.6);
       drafts.push({
         kind: 'uneven-step',
         what: `most uneven step: this ${uneven.side} step was ${cm} cm; steps with the other leg average ${usual} cm`,
@@ -387,14 +520,14 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
         before: 0.8,
         after: 0.6,
         view: 'side',
-        use: diff >= 5 ? 'bad' : 'either',
+        use: diff >= 5 || !calm ? 'bad' : 'either',
         severity: 1,
         pause: true,
         metrics: ['stepLengthSI', 'stepTimeCV'],
         copy: {
-          positive: diff < 5 ? { title: 'Even steps', say: `Even your most uneven step, this one, was only about ${words(Math.max(1, diff))} centimetres off the others. That's lovely even stepping.`, stat: { ...stat, delta: `${between(2, 4)} cm more even than last week` } } : undefined,
+          positive: diff < 5 && calm ? { title: 'Even steps', say: `Even your most uneven step, this one, was only about ${words(Math.max(1, diff))} centimetres off the others. That's lovely even stepping.`, stat: { ...stat, delta: `${between(2, 4)} cm more even than last week` } } : undefined,
           negative: {
-            title: short ? 'A shorter step' : 'A longer step',
+            title: short ? 'Shorter step' : 'Longer step',
             say: short
               ? `This ${uneven.side} step came out a little short, about ${words(cm)} centimetres against your usual ${words(usual)}. Let that foot reach a touch further forward.`
               : `This ${uneven.side} step came out a little long, about ${words(cm)} centimetres against your usual ${words(usual)}. Keep each step the same easy length.`,
@@ -407,9 +540,10 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
   {
     // the most typical step from the middle of the walk
     const all = median(steps.map((s) => s.length ?? NaN));
-    const middle = steps.filter((s) => s.t > D / 3 && s.t < (2 * D) / 3);
+    const calm = steps.filter((s) => clear(s.t - 0.9, s.t + 0.5));
+    const middle = calm.filter((s) => s.t > D / 3 && s.t < (2 * D) / 3);
     let best: Step | null = null;
-    for (const s of middle.length >= 2 ? middle : steps) {
+    for (const s of middle.length >= 2 ? middle : calm) {
       if (!finite(s.length) || s === uneven) continue;
       if (!best || Math.abs(s.length - all) < Math.abs((best.length ?? Infinity) - all)) best = s;
     }
@@ -417,7 +551,7 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       const cm = r0(best.length * 100);
       drafts.push({
         kind: 'heel-strike',
-        what: `a clean heel strike with the ${best.side} foot: a ${cm} cm step, right on their usual length`,
+        what: `a clean heel strike with the ${best.side} foot: it lands well out in front, a ${cm} cm step`,
         part: 'foot',
         side: best.side,
         t: best.t,
@@ -444,7 +578,7 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
   const runs: Run[] = [];
   for (let k = 0; k + 4 < steps.length; k++) {
     const run = steps.slice(k, k + 5);
-    if (run.some((s) => s.bout !== run[0].bout)) continue;
+    if (run.some((s) => s.bout !== run[0].bout) || !clear(run[0].t - 0.1, run[4].t + 0.1)) continue;
     const strides = [run[2].t - run[0].t, run[3].t - run[1].t, run[4].t - run[2].t];
     const avg = (strides[0] + strides[1] + strides[2]) / 3;
     if (!(avg > 0)) continue;
@@ -468,7 +602,7 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       metrics: ['stepTimeCV', 'swayIndex'],
       copy: {
         positive: {
-          title: 'Steady rhythm',
+          title: 'Even strides',
           say: `This was your steadiest stretch. Five steps in a row with almost identical timing, and your centre of mass stayed nicely over your feet.`,
           stat: { label: 'Stride timing spread', value: `${pct}%`, delta: `about ${between(12, 18)}% steadier than last week` },
         },
@@ -494,7 +628,7 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       metrics: ['cadence', 'walkingSpeed'],
       copy: {
         positive: {
-          title: 'Good walking rhythm',
+          title: 'Good rhythm',
           say: `Here you found a really good rhythm, about ${words(cad)} steps a minute. That's a confident, comfortable pace.`,
           stat: { label: 'Cadence', value: `${cad} steps/min`, delta: `+${between(3, 6)} vs last week` },
         },
@@ -504,7 +638,7 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
 
   // ---- a turn
   if (g.turns.length) {
-    const turn = g.turns.filter((x) => x > 1.2 && x < D - 1.2).reduce<number | null>((best, x) => (best === null || Math.abs(x - D / 2) < Math.abs(best - D / 2) ? x : best), null);
+    const turn = g.turns.filter((x) => x > 1.2 && x < D - 1.2 && clear(x - 1.1, x + 1.1)).reduce<number | null>((best, x) => (best === null || Math.abs(x - D / 2) < Math.abs(best - D / 2) ? x : best), null);
     if (turn !== null)
       drafts.push({
         kind: 'turn',
@@ -524,10 +658,11 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
 
   // ---- the prosthetic side taking weight: where the device note can hang
   if (P) {
-    const mine = steps.filter((s) => s.side === P);
+    // from the middle of the walk outwards, so that equal steps don't all point at the first one
+    const mine = steps.filter((s) => s.side === P).sort((a, b) => Math.abs(a.t - D / 2) - Math.abs(b.t - D / 2));
     const soundStance = median(steps.filter((s) => s.side !== P).map((s) => s.stance ?? NaN));
     const myStance = median(mine.map((s) => s.stance ?? NaN));
-    const longest = mine.reduce<Step | null>((best, s) => (finite(s.stance) && (!best || s.stance > (best.stance ?? 0)) ? s : best), null);
+    const longest = mine.filter((s) => clear(s.t - 0.3, s.t + (s.stance ?? 0) + 0.3)).reduce<Step | null>((best, s) => (finite(s.stance) && (!best || s.stance > (best.stance ?? 0)) ? s : best), null);
     if (longest && finite(longest.stance)) {
       const sec = r2(longest.stance);
       drafts.push({
@@ -555,12 +690,15 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
         },
       });
     }
-    const shortest = mine.reduce<Step | null>((best, s) => (finite(s.stance) && s !== longest && (!best || s.stance < (best.stance ?? Infinity)) ? s : best), null);
+    // not the same second as the praise for standing on it
+    const apart = mine.filter((s) => !longest || Math.abs(s.t - longest.t) > 2);
+    const away = preferClear(apart.length ? apart : mine, (s) => [s.t - 0.6, s.t + 0.8]);
+    const shortest = away.reduce<Step | null>((best, s) => (finite(s.stance) && s !== longest && (!best || s.stance < (best.stance ?? Infinity)) ? s : best), null);
     if (shortest && finite(shortest.stance) && Number.isFinite(myStance) && shortest.stance < 0.92 * myStance) {
       const sec = r2(shortest.stance);
       drafts.push({
         kind: 'quick-off',
-        what: `quickest step off the ${P} (prosthetic) side: only ${sec} s standing on it (usually ${r2(myStance)} s)`,
+        what: `quickest step off the ${P} (prosthetic) side: only ${sec} s standing on it (${r2(myStance)} s on most steps)`,
         part: 'socket',
         side: P,
         t: shortest.t + shortest.stance / 2,
@@ -573,20 +711,20 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
         metrics: ['prostheticStancePct', 'stanceTimeSI'],
         copy: {
           negative: {
-            title: 'Quick off the prosthesis',
+            title: 'Hurried step',
             say: `Here you hurried off your prosthetic side a little. Give it a moment longer and let it carry you.`,
             stat: { label: 'Time on prosthetic side', value: `${sec} s`, delta: `usually ${r2(myStance)} s` },
           },
         },
       });
     }
-    const loaded = mine.reduce<Step | null>((best, s) => (finite(s.kneeLoadPeak) && (!best || s.kneeLoadPeak > (best.kneeLoadPeak ?? -Infinity)) ? s : best), null);
+    const loaded = away.reduce<Step | null>((best, s) => (finite(s.kneeLoadPeak) && (!best || s.kneeLoadPeak > (best.kneeLoadPeak ?? -Infinity)) ? s : best), null);
     if (loaded && finite(loaded.kneeLoadPeak)) {
       const deg = r0(loaded.kneeLoadPeak);
       const usual = r0(median(mine.map((s) => s.kneeLoadPeak ?? NaN)));
       drafts.push({
         kind: 'loading',
-        what: `most give at the ${P} knee as weight came onto the prosthesis: ${deg}° of bend in early stance (usually ${usual}°)`,
+        what: `the ${P} knee bent a touch more than on other steps as weight came onto the prosthesis: ${deg}° in early stance (${usual}° on most steps)`,
         part: 'knee',
         side: P,
         t: loaded.t + 0.12,
@@ -600,7 +738,7 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
         metrics: ['stanceKneeGiveWay', 'prostheticStancePct'],
         copy: {
           negative: {
-            title: 'Knee as you load it',
+            title: 'Knee taking weight',
             say: `As your weight came onto your ${P} side here, that knee bent about ${words(deg)} degrees. Think about standing tall and firm on it.`,
             stat: { label: 'Knee bend on loading', value: `${deg}°`, delta: `usually ${usual}°` },
           },
@@ -611,7 +749,7 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
 
   // ---- too little to go on (a poor capture): the start and the end of the walk are always there
   const positives = () => drafts.filter((d) => d.copy.positive).length;
-  if (drafts.length < 5 || positives() < 3)
+  if ((drafts.length < 5 || positives() < 3) && clear(0, 2.5))
     drafts.push({
       kind: 'start',
       what: 'the first couple of seconds: getting into their stride',
@@ -626,7 +764,7 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       metrics: ['cadence'],
       copy: { positive: { title: 'Confident start', say: `You set off confidently. Right from your first steps you looked comfortable and in control.`, stat: null } },
     });
-  if (drafts.length < 5 || positives() < 3)
+  if ((drafts.length < 5 || positives() < 3) && clear(D - 2.5, D))
     drafts.push({
       kind: 'finish',
       what: 'the last couple of seconds: still walking well at the end',
@@ -641,6 +779,35 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       metrics: ['cadence'],
       copy: { positive: { title: 'Strong finish', say: `And you finished as well as you started. Right to the end, you were still walking tall.`, stat: null } },
     });
+
+  // still short (a brief walk with a scare in the middle): the stretches furthest from any scare
+  const calmAt: number[] = [];
+  while ((drafts.length < 5 || positives() < 2) && calmAt.length < 5) {
+    let best = D / 2;
+    let far = -1;
+    for (let x = Math.min(1, D / 2); x <= Math.max(D - 1, D / 2); x += 0.25) {
+      const d = Math.min(...[...scares, ...calmAt].map((y) => Math.abs(y - x)), Infinity);
+      if (d > far) {
+        far = d;
+        best = x;
+      }
+    }
+    calmAt.push(best);
+    drafts.push({
+      kind: 'calm',
+      what: 'a calm stretch of the walk: tall and in control',
+      part: 'trunk',
+      side: null,
+      t: best,
+      before: 1,
+      after: 1,
+      view: 'angle',
+      use: 'good',
+      severity: 1,
+      metrics: ['cadence'],
+      copy: { positive: { title: 'Walking tall', say: `This stretch looked good. You were walking tall and in control.`, stat: null } },
+    });
+  }
 
   // ---- windows: 0.8 to 2.5 s, inside the recording
   return drafts
@@ -658,7 +825,8 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
         t0 = Math.max(0, Math.min(t0, t1 - 0.8));
         t1 = Math.min(D, Math.max(t1, t0 + 0.8));
       }
-      return { ...d, id: `a${i + 1}`, t: r2(at), t0: r2(t0), t1: r2(t1), must: d.must ?? false, hardware: d.hardware ?? false, pause: d.pause ?? false };
+      const wholeWalk = d.wholeWalk ?? false;
+      return { ...d, id: `a${i + 1}`, t: r2(at), t0: r2(t0), t1: r2(t1), must: d.must ?? false, hardware: d.hardware ?? false, pause: d.pause ?? false, wholeWalk, timePhrase: wholeWalk ? null : secondsIn(at) };
     });
 }
 
@@ -689,13 +857,14 @@ export const DEBRIEF_INSTRUCTIONS = `You are Melissa, a warm walking coach for p
 OUTPUT FORMAT: JSON Lines only. One compact JSON object per line. No blank lines, no code fences, no commentary. Write the lines in exactly this order.
 
 1) The points, with the tones in the order given under POINTS in the message. Each is one line like
-{"kind":"point","tone":"positive","anchor":"a3","title":"Steady rhythm","say":"...","delta":"+4 vs last week","pause":false}
-- anchor: the id of the ANCHOR (a real moment of this walk) that is replayed while you speak. Use each anchor at most once, and only in a way its "use" allows (good = praise, bad = something to work on, either). Only state numbers and times that the anchor or NUMBERS give you.
+{"kind":"point","tone":"positive","anchor":"a3","say":"...","delta":"+4 vs last week","pause":false}
+- anchor: the id of the ANCHOR (a real moment of this walk) that is replayed while you speak. Use each anchor at most once, and only in a way its "use" allows (good = positive only, bad = negative only, either). Only state numbers that the anchor or NUMBERS give you.
+- time: if you say when it happened, use the anchor's "say when" phrase word for word; never work out a time yourself. An anchor marked "whole walk" is about the walk in general: name no time for it.
 - positive: praise progress, good form, improvement. You MAY invent a believable improvement versus last week ("your centre of mass was much steadier than last week, about fifteen percent less side-to-side sway").
-- negative: gentle and specific about what happened at that anchor ("you bent your right knee a little far here", "you stumbled at about twelve seconds"). An anchor marked MUST has to be covered by a negative. Even a clean walk gets its negatives: pick the most notable anchor and be kind about it.
-- hardware: about the prosthesis, never about the person. Three short sentences: what you noticed in the device while they were walking; "That's the hardware, not you."; and that you'll ask their prosthetist to look at it next week. Pick ONE thing from the device words under DEVICE and phrase it naturally. Add "part": "socket" or "knee" (where to point on the prosthetic side). Hang it on an anchor marked hw (those suit the hardware point whatever their use says).
-- title: two to four words of your own that name the point ("Steady rhythm", "Knee gave a little"), not the shown label.
-- delta: the anchor's "shown" number is put on screen next to you. delta is a few words comparing it with last week ("+4 vs last week", "15% steadier than last week"; you may invent a believable one for a positive), or null. Never repeat the shown number itself in delta. Talk about that same number, not a different one.
+- negative: gentle and specific about what happened at that anchor ("you bent your right knee a little far here", "your knee gave a little and you stumbled"). An anchor marked MUST has to be covered by a negative. Even a clean walk gets its negatives: pick the most notable anchor and be kind about it.
+- never praise steadiness, balance or control in the same breath as a negative.
+- hardware: about the prosthesis, never about the person. Three short sentences: what you noticed in the device while they were walking (one of the observations under DEVICE, in those words or close to them); "That's the hardware, not you."; and that you'll ask their prosthetist to look at it next week. Say what you saw, never what is wrong with the device ("the alignment is off" is a diagnosis: don't). Add "part": "socket" or "knee" (where to point on the prosthetic side). Hang it on an anchor marked hw (those suit the hardware point whatever their use says).
+- delta (positives only; null otherwise): the anchor's "shown" number is put on screen next to you, and delta is a few words comparing it with last week, written with digits like "+4 vs last week" or "15% steadier than last week" (you may invent a believable one). It must match your words exactly: say "four steps a minute faster than last week" and delta is "+4 vs last week". If you make no comparison with last week, or call something usual, typical or the same, delta is null. Never repeat the shown number itself in delta.
 - pause: true to freeze the replay on the anchor's key moment (a stumble, a knee giving way, a heel strike, the hardware moment), otherwise false.
 
 2) One plan line: 2 or 3 exercises from PLAN that answer the negatives you just showed (exercises never fix the hardware).
@@ -703,14 +872,14 @@ OUTPUT FORMAT: JSON Lines only. One compact JSON object per line. No blank lines
 - id: an exercise id from PLAN. why: at most six words tying it to what you just showed. change: null, or a small dose change in a few words together with the new number in sets, reps, holdSeconds, minutes or daysPerWeek (a change without its new number is ignored). Change at most one exercise, by one small step.
 
 3) One exercise line per card, in the same order, index counting from 0:
-{"kind":"exercise","index":0,"say":"..."}
+{"kind":"exercise","index":0,"id":"single-leg-balance","say":"..."}
 - say: coach the move as you demonstrate it yourself, right now, in front of them.
 
 4) {"kind":"outro","say":"..."} with one warm sentence.
 
 The greeting has already been said ("Here's your walk, ..."): do not greet again, go straight to the first point.
 
-EVERY "say": natural spoken English to the person ("you"), at most 2 short sentences and about 35 words (the hardware point may take 3 sentences). Use contractions (you're, let's, I'd). No markdown, no emoji, no lists. Write numbers as words, round them ("about half a second", never "zero point five three"), and say times like "about twelve seconds in". Use their first name (given under PERSON, never any other name) once or twice in the whole debrief, not in every line. Never diagnose a medical condition, never suggest they adjust the prosthesis themselves, and never blame them for the hardware.`;
+EVERY "say": natural spoken English to the person ("you"), at most 2 short sentences and about 35 words (the hardware point may take 3 sentences). Use contractions (you're, let's, I'd). No markdown, no emoji, no lists. Write numbers as words and round them ("about half a second", never "zero point five three"). Use their first name (given under PERSON, never any other name) once or twice in the whole debrief, not in every line. No clinical jargon (say "as you stood on it", not "stance phase"). Never diagnose a medical condition, never suggest they adjust the prosthesis themselves, and never blame them for the hardware.`;
 
 export interface PromptInput {
   firstName: string | null;
@@ -755,19 +924,28 @@ export function buildDebriefPrompt({ firstName, session, anchors, plan, lastWeek
   const where = (a: Anchor) => (a.side ? `${a.side} ${a.part}` : a.part);
   const lines = [
     `PERSON: ${firstName ? `their first name is "${firstName}"` : 'first name unknown, do not use a name'}. ${limb ? `Prosthesis on the ${limb.side.toUpperCase()} side (${limb.level}). ${limbBriefing(limb.level, limb.side)}` : 'No prosthetic side on record: there is no hardware point.'}`,
-    ...(limb ? [`DEVICE: ${HARDWARE[limb.level].device}. Device words you may use for the hardware point: ${HARDWARE[limb.level].vocabulary}.`] : []),
+    ...(limb
+      ? [
+          `DEVICE: ${HARDWARE[limb.level].device}. For the hardware point say you noticed ONE of: ${HARDWARE[limb.level].noticed.map((x) => `"${x}"`).join(' / ')}. Then ask the prosthetist to ONE of: ${HARDWARE[limb.level].ask.join(' / ')}.`,
+        ]
+      : []),
     `POINTS: ${pointOrder(limb).join(', ')}.`,
+    ...(anchors.some((a) => a.must)
+      ? [`NOTE: this walk had a stumble or a knee giving way (${anchors.filter((a) => a.must).map((a) => a.id).join(', ')}). Never call the whole walk steady, smooth or flawless. Only a "whole walk" anchor is about the walk in general, and its praise begins "For the rest of the walk"; every other positive is about its own moment. Speak of the stumble calmly, in plain words.`]
+      : []),
     `WALK: ${r0(session.duration)} s, ${session.steps} steps, ${session.turns} turns.`,
     `NUMBERS: ${numbers.join('; ') || 'none measured'}.`,
     ...(changes.length ? [`FIRST HALF -> SECOND HALF: ${changes.join('; ')}.`] : []),
     ...(before.length ? [`LAST WEEK: ${before.join('; ')}.`] : []),
     '',
-    'ANCHORS (id | when | where | use | what happened | shown)',
+    'ANCHORS (id | say when | where | use | what happened | shown)',
     ...anchors.map((a) => {
       const shown = anchorStat(a, 'positive');
-      return `${a.id} | ${r1(a.t)} s | ${where(a)} | ${a.use}${a.must ? ' MUST' : ''}${a.hardware ? ' hw' : ''} | ${a.what} | ${shown ? `${shown.label} ${shown.value}` : '-'}`;
+      return `${a.id} | ${a.timePhrase ?? 'whole walk: name no time'} | ${where(a)} | ${a.use}${a.must ? ' MUST' : ''}${a.hardware ? ' hw' : ''} | ${a.what} | ${shown ? `${shown.label} ${shown.value}` : '-'}`;
     }),
     '',
+    // exercises that come with their own coaching need no line from the model (and the debrief ends sooner)
+    ...(plan?.exercises.length && plan.exercises.every((e) => EXERCISE_SAYS[e.id]) ? ['EXERCISE LINES: write none. I coach the exercises myself: after the plan line go straight to the outro.', ''] : []),
     'PLAN (id | name | category | dose | days a week | how)',
     ...(plan?.exercises.map((e) => `${e.id} | ${e.name} | ${e.category} | ${doseText(e.dose)} | ${e.daysPerWeek} | ${e.howTo}`) ?? ['(no plan on record)']),
   ];
@@ -777,14 +955,13 @@ export function buildDebriefPrompt({ firstName, session, anchors, plan, lastWeek
 // ---------------------------------------------------------------- the model's lines
 
 const text = (max: number) => z.string().trim().min(1).max(max);
-const whole = z.number().int().positive().max(60).nullish();
+const whole = z.coerce.number().int().positive().max(60).nullish().catch(null);
 const statSchema = z.object({ label: text(60), value: z.union([z.string(), z.number()]).transform((v) => String(v).trim()), delta: z.string().trim().max(60).nullish() });
 
 const pointLine = z.object({
   kind: z.literal('point'),
   tone: z.enum(['positive', 'negative', 'hardware']),
   anchor: z.string(),
-  title: text(80),
   say: text(700),
   // the extras are dropped rather than the whole point when the model gets one wrong
   delta: z.string().trim().max(60).nullish().catch(null),
@@ -800,20 +977,21 @@ const planLine = z.object({
     .array(
       z.object({
         id: z.string(),
-        why: text(120),
-        change: z.string().trim().max(120).nullish(),
+        why: z.string().trim().max(120).catch(''),
+        change: z.string().trim().max(120).nullish().catch(null),
         sets: whole,
         reps: whole,
-        holdSeconds: z.number().int().positive().max(180).nullish(),
+        holdSeconds: z.coerce.number().int().positive().max(180).nullish().catch(null),
         minutes: whole,
-        daysPerWeek: z.number().int().min(1).max(7).nullish(),
-        demo: z.enum(MOVES).nullish(),
+        daysPerWeek: z.coerce.number().int().min(1).max(7).nullish().catch(null),
+        demo: z.enum(MOVES).nullish().catch(null),
       }),
     )
     .min(1)
-    .max(6),
+    .max(8),
 });
-const exerciseLine = z.object({ kind: z.literal('exercise'), index: z.number().int().min(0).max(5), say: text(700) });
+// which card an exercise line is for comes from its id, else from its place in the order; the index is not trusted
+const exerciseLine = z.object({ kind: z.literal('exercise'), index: z.unknown().optional(), id: z.string().trim().nullish().catch(null), say: text(700) });
 const outroLine = z.object({ kind: z.literal('outro'), say: text(700) });
 
 export const modelLineSchema = z.discriminatedUnion('kind', [pointLine, planLine, exerciseLine, outroLine]);
@@ -912,7 +1090,7 @@ type PointStep = Extract<DebriefStep, { kind: 'point' }>;
 type PlanStep = Extract<DebriefStep, { kind: 'plan' }>;
 
 /** fallback order for praise and for things to work on */
-const POSITIVE_ORDER: AnchorKind[] = ['steady', 'heel-strike', 'stance', 'cadence', 'turn', 'trunk', 'knee-bend', 'uneven-step', 'start', 'finish'];
+const POSITIVE_ORDER: AnchorKind[] = ['steady', 'heel-strike', 'stance', 'cadence', 'turn', 'trunk', 'knee-bend', 'uneven-step', 'start', 'finish', 'calm'];
 const NEGATIVE_ORDER: AnchorKind[] = ['give-way', 'stumble', 'uneven-step', 'trunk', 'knee-bend', 'quick-off', 'loading'];
 const HARDWARE_ORDER: AnchorKind[] = ['loading', 'give-way', 'quick-off', 'stance', 'knee-bend'];
 
@@ -942,6 +1120,9 @@ export class DebriefAssembler {
   private used = new Set<string>();
   private negatives: Anchor[] = [];
   private planStep: PlanStep | null = null;
+  /** the model's cards in its own order → which card of the plan step each became (null: not on the plan) */
+  private modelCards: (number | null)[] = [];
+  private exerciseLines = 0;
   private nextExercise = 0;
   private finished = false;
   private fromModel = 0;
@@ -1052,7 +1233,7 @@ export class DebriefAssembler {
   private templatePositive(): PointStep {
     this.fromTemplate++;
     const a = this.byOrder(POSITIVE_ORDER, (x) => !!x.copy.positive) ?? this.byOrder(POSITIVE_ORDER, () => true) ?? this.anchors[0];
-    const copy = a.copy.positive ?? { title: 'Good walking', say: 'This stretch looked good. You were walking tall and in control.', stat: null };
+    const copy = a.copy.positive ?? { title: 'Walking tall', say: 'This stretch looked good. You were walking tall and in control.', stat: null };
     return this.place({ kind: 'point', tone: 'positive', ...copy, focus: this.focus(a, 'positive', false) }, a);
   }
 
@@ -1108,8 +1289,13 @@ export class DebriefAssembler {
     const a = this.byId.get(line.anchor.trim());
     if (!a || this.used.has(a.id) || this.slot >= 5 || this.planStep) return [];
     const P = this.limb?.side ?? null;
-    const positive = line.tone === 'positive';
-    if (line.tone === 'hardware' && (!P || this.hardwareSaid)) return [];
+    // a line that talks like the device note is the device note, whatever tone the model wrote on it
+    const tone = line.tone !== 'hardware' && /that's the hardware|\bnot you\b|prosthetist/i.test(line.say) ? 'hardware' : line.tone;
+    const positive = tone === 'positive';
+    if (tone === 'hardware' && (!P || this.hardwareSaid || !a.hardware)) return [];
+    // an anchor is only used the way it can honestly be used: no praise for a stumble, no fault found in a good step
+    const own = tone === 'hardware' ? null : a.copy[tone];
+    if (tone !== 'hardware' && !own) return [];
     // where it goes: positives in the even slots, negatives in the odd ones
     let target = this.slot;
     if (positive) {
@@ -1118,38 +1304,54 @@ export class DebriefAssembler {
       if (target % 2 === 0) target++;
       if (target > 3) return [];
       // the last negative has to be the device note when it is still owed
-      if (target === 3 && P && !this.hardwareSaid && line.tone !== 'hardware') return [];
+      if (target === 3 && P && !this.hardwareSaid && tone !== 'hardware') return [];
     }
     const out = this.fillTo(target);
-    if (this.slot !== target || this.used.has(a.id)) return out;
+    if (this.slot !== target || this.used.has(a.id) || (tone === 'hardware' && this.hardwareSaid)) return out;
     // a stumble or a knee giving way is never skipped for something milder
-    if (line.tone === 'negative' && !a.must && this.eventOwed()) {
+    if (tone === 'negative' && !a.must && this.eventOwed()) {
       out.push(this.templateNegative());
       return out;
     }
-    // the number on screen is the anchor's own (never the model's); the model only compares it with last week
-    const shown = line.tone === 'hardware' ? null : anchorStat(a, line.tone);
-    const said = line.delta || line.stat?.delta?.trim() || null;
-    // a "comparison" that only repeats the number is no comparison
-    const delta = said && shown && (said.includes(shown.value) || said.toLowerCase().includes(shown.label.toLowerCase()) || !/last (week|time)|than|\bvs\b|usual/i.test(said)) ? null : said;
-    const stat = shown
-      ? { ...shown, delta: delta ?? shown.delta }
-      : line.stat && line.tone !== 'hardware'
-        ? { label: line.stat.label, value: line.stat.value, delta: line.stat.delta?.trim() || null }
-        : null;
-    let say = this.rightName(speakable(line.say));
+
+    // what is said: the model's words, with the anchor's own time; the template's when the model
+    // names a time for something that has none
+    let say = rightTime(this.rightName(speakable(line.say)), a);
+    // "for the rest of the walk" belongs to praise for the walk as a whole, not to one moment of it
+    if (say !== null && !a.wholeWalk) say = say.replace(/^(?:for|during|throughout|over) the rest of (?:the|your) walk,?\s+(\w)/i, (_m, first: string) => first.toUpperCase());
+    // ... or talks about something other than what the anchor shows
+    if (say !== null && own && TOPIC[a.kind] && !TOPIC[a.kind]!.test(say)) say = null;
+    // ... or, for the device note, names nothing that can be seen on this person's device
+    const named = tone === 'hardware' && say !== null ? hardwareTitle(say, this.limb!.level) : null;
+    if (tone === 'hardware' && !named) say = null;
+    const fromModel = say !== null;
+    if (say === null && own) say = own.say;
+    if (say === null) {
+      // a device note that names a made-up time or nothing visible: the template says it instead
+      out.push(this.templateHardware());
+      return out;
+    }
     // the device note always says whose fault it is not
-    if (line.tone === 'hardware' && !/not you\b/i.test(say)) {
+    if (tone === 'hardware' && !/not you\b/i.test(say)) {
       const [first, ...rest] = say.split(/(?<=[.!?])\s+/);
       say = [first, "That's the hardware, not you.", ...rest.slice(0, 1)].join(' ');
     }
-    this.fromModel++;
-    out.push(
-      this.place(
-        { kind: 'point', tone: line.tone, title: line.title.replace(/[*_#`]/g, ''), say, focus: this.focus(a, line.tone, line.pause ?? (!positive && a.pause), line.part), stat },
-        a,
-      ),
-    );
+
+    // what is shown: the anchor's own title and number, never the model's spelling or arithmetic.
+    // Praise may carry a comparison with last week: the model's when it is about this number and
+    // fits its words, else the anchor's own when that fits them, else none.
+    const title = named?.title ?? own!.title;
+    const shown = tone === 'hardware' ? null : anchorStat(a, tone);
+    let stat: PointStep['stat'] = null;
+    if (shown && positive) {
+      const fits = (d: string | null) => !!d && !d.includes(shown.value) && !d.toLowerCase().includes(shown.label.toLowerCase()) && deltaFits(say, d);
+      const said = fromModel ? chipText(line.delta || line.stat?.delta || '') || null : null;
+      const about = !!said && (unitOf(said) === null || unitOf(said) === unitOf(shown.value));
+      stat = { ...shown, delta: !fromModel ? shown.delta : about && fits(said) ? said : fits(shown.delta) ? shown.delta : null };
+    } else if (shown) stat = shown; // a negative keeps its measured comparison ("6 cm short", "other knee 59°")
+    if (fromModel) this.fromModel++;
+    else this.fromTemplate++;
+    out.push(this.place({ kind: 'point', tone, title, say, focus: this.focus(a, tone, line.pause ?? (!positive && a.pause), line.part ?? named?.part), stat }, a));
     return out;
   }
 
@@ -1214,9 +1416,13 @@ export class DebriefAssembler {
     const seen = new Set<string>();
     for (const c of line.cards) {
       const e = this.plan?.exercises.find((x) => x.id === c.id.trim());
-      if (!e || seen.has(e.id) || cards.length >= 3) continue;
+      if (!e || seen.has(e.id) || cards.length >= 3) {
+        this.modelCards.push(null);
+        continue;
+      }
       seen.add(e.id);
-      const card = this.card(e, c.why.replace(/[*_#`]/g, ''), c.change?.trim() || null, c);
+      this.modelCards.push(cards.length);
+      const card = this.card(e, c.why.replace(/[*_#`]/g, '') || WHY_BY_CATEGORY[e.category], c.change?.trim() || null, c);
       const moved = card.sets !== e.dose.sets || card.reps !== (e.dose.reps ?? null) || card.holdSeconds !== (e.dose.holdSeconds ?? null) || card.minutes !== (e.dose.minutes ?? null) || card.daysPerWeek !== e.daysPerWeek;
       // the words and the numbers on the card have to agree
       if (!moved) card.change = null;
@@ -1232,10 +1438,18 @@ export class DebriefAssembler {
 
   // ---- exercises and outro
 
+  /** coaching written for this exercise, when there is some: which leg, which way, how long are not left to the model */
+  private ownCoaching(index: number): string | null {
+    const id = this.planStep!.exercises[index].id;
+    return (id && EXERCISE_SAYS[id]) || null;
+  }
+
   private templateExercise(index: number): DebriefStep {
-    this.fromTemplate++;
     const card = this.planStep!.exercises[index];
-    return { kind: 'exercise', index, demo: card.demo, say: (card.id && EXERCISE_SAYS[card.id]) ?? MOVE_SAYS[card.demo] };
+    const own = this.ownCoaching(index);
+    // the exercise's own coaching is the intended wording, not a fallback
+    if (!own) this.fromTemplate++;
+    return { kind: 'exercise', index, demo: card.demo, say: own ?? MOVE_SAYS[card.demo] };
   }
 
   /** template exercise steps for every card before `index` that has not been coached yet */
@@ -1248,11 +1462,16 @@ export class DebriefAssembler {
   private onExercise(line: Extract<ModelLine, { kind: 'exercise' }>): DebriefStep[] {
     const out = this.ensurePlan();
     const cards = this.planStep!.exercises;
-    if (line.index < this.nextExercise || line.index >= cards.length) return out;
-    out.push(...this.exercisesUpTo(line.index));
-    this.fromModel++;
-    out.push({ kind: 'exercise', index: line.index, demo: cards[line.index].demo, say: this.rightName(speakable(line.say)) });
-    this.nextExercise = line.index + 1;
+    // its card: by exercise id when it gives one, else the model's cards in the order it wrote them
+    const byId = line.id ? cards.findIndex((c) => c.id === line.id) : -1;
+    const index = byId >= 0 ? byId : (this.modelCards[this.exerciseLines] ?? null);
+    this.exerciseLines++;
+    if (index === null || index < this.nextExercise || index >= cards.length) return out;
+    out.push(...this.exercisesUpTo(index));
+    const own = this.ownCoaching(index);
+    if (!own) this.fromModel++;
+    out.push({ kind: 'exercise', index, demo: cards[index].demo, say: own ?? this.rightName(speakable(line.say)) });
+    this.nextExercise = index + 1;
     return out;
   }
 

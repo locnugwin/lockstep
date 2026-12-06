@@ -224,6 +224,8 @@ export const coachRoutes = [
                   let pending: ReturnType<typeof reader.read> | null = null;
                   const take = (line: string) => {
                     const steps = assembler!.push(line);
+                    // a line that made nothing was broken or broke a rule: worth seeing when tuning the prompt
+                    if (!steps.length && line.includes('{')) log.warn(`Live debrief ${id}: dropped ${line.trim().slice(0, 240)}`);
                     if (!steps.length) return;
                     if (lastStep === null) marks.firstModelStep = Date.now() - started;
                     lastStep = Date.now();
