@@ -96,7 +96,7 @@ type HandState = {
 };
 
 type Move = MelissaMove | 'wiggle' | 'dust' | 'look' | 'tiptoe';
-type Act = 'none' | 'move' | 'goto' | 'leap' | 'tow';
+type Act = 'none' | 'move' | 'goto' | 'leap' | 'tow' | 'bars';
 
 /** how long each move takes when not told otherwise (seconds), and how many times it repeats */
 const MOVES: Record<Move, [number, number]> = {
@@ -152,6 +152,23 @@ const STEP_H = 30;
 /** how far from her middle the pulling hand holds on, and how far below it her foot is */
 const TOW_X = 100;
 const TOW_Y = 138;
+/**
+ * The parallel bars, drawn in a three-quarter view (see Melissa.tsx): the far rail sits up the
+ * screen and a touch smaller, the near rail down the screen and a touch bigger, and she walks
+ * the floor line between them. Each rail's floor line (in her units from the walkway), its
+ * scale, and how high the rails are.
+ */
+export const BAR_FAR_Y = -26;
+export const BAR_FAR_K = 0.93;
+export const BAR_NEAR_Y = 22;
+export const BAR_NEAR_K = 1.03;
+export const BAR_RAIL = 128;
+/** the far side sits this much to the right of the near side, in all (the slant of the view) */
+export const BAR_SLANT = 16;
+/** how far in from a rail's end its posts stand */
+export const BAR_POST = 18;
+/** she walks between two spots this far in from the rail ends: just inside the posts, and clear of the zone's edge */
+const BAR_MOUTH = 40;
 
 export class MelissaRig {
   /** the spot on the page under her foot */
@@ -296,6 +313,31 @@ export class MelissaRig {
   private towTotal = 1;
   private readonly towAt: PagePoint = { x: 0, y: 0 };
 
+  // the parallel bars: where they stand, and her walk through them
+  private barX = 0;
+  private barY = 0;
+  private barS = 1;
+  private barL = 300;
+  private barDir = 1;
+  private barFrom = 0;
+  private barSteps = 5;
+  private barStride = 50;
+  private barBeat = 0.36;
+  private barPace = 1;
+  private barStage = 0;
+  // and how far up they are: shown or not, the posts' height, the rails' drop, the whole thing's fade
+  private barsOn = false;
+  private barsQuick = false;
+  private barsDrawn = false;
+  private barPop = 0;
+  private barPost = 0;
+  private vBarPost = 0;
+  private barDrop = -50;
+  private vBarDrop = 0;
+  private barRailIn = 0;
+  private barFade = 0;
+  private handBack = false;
+
   private readonly parts: {
     root: SVGGElement;
     air: SVGGElement;
@@ -313,6 +355,16 @@ export class MelissaRig {
     eyeAt: [number, number][];
     smile: SVGElement;
     open: SVGEllipseElement;
+    /** hands that are behind her body for now (the one on the far rail) are drawn in here */
+    back: SVGGElement;
+    barsFar: SVGGElement;
+    barsNear: SVGGElement;
+    barShadow: SVGEllipseElement;
+    barPosts: SVGGElement[];
+    barRails: SVGGElement[];
+    barSpans: SVGRectElement[];
+    barEnds: SVGGElement[];
+    barGrip: SVGElement;
   };
   private readonly hands: Record<Side, HandState>;
 
@@ -344,6 +396,15 @@ export class MelissaRig {
       }),
       smile: q('smile'),
       open: q('open'),
+      back: q('back'),
+      barsFar: q('bars-far'),
+      barsNear: q('bars-near'),
+      barShadow: q('bar-shadow'),
+      barPosts: [...layer.querySelectorAll<SVGGElement>('[data-av="bar-post"]')],
+      barRails: [...layer.querySelectorAll<SVGGElement>('[data-av="bar-rail"]')],
+      barSpans: [...layer.querySelectorAll<SVGRectElement>('[data-bar-span]')],
+      barEnds: [...layer.querySelectorAll<SVGGElement>('[data-bar-end]')],
+      barGrip: q('bar-grip'),
     };
     const hand = (side: Side): HandState => {
       const s = side === 'l' ? -1 : 1;
@@ -394,6 +455,8 @@ export class MelissaRig {
    */
   zone(zone: PageRect, how: 'quiet' | 'walk' | 'leap'): Promise<void> {
     if (how === 'quiet') {
+      // the bars would be left standing in the wrong place
+      if (this.act === 'bars') this.cancel();
       // keep her place in the zone as it moves or stretches under her
       const fx = (this.x - this.ax0) / Math.max(1, this.ax1 - this.ax0);
       const fy = (this.y - this.fy0) / Math.max(1, this.ay1 - this.fy0);
@@ -453,7 +516,7 @@ export class MelissaRig {
 
   /** `avoid` gives the page box of the whole thing the target is on, for her to stand clear of */
   pointAt(target: (() => PagePoint | null) | null, avoid: (() => PageRect | null) | null = null) {
-    if (target && this.actIdle) this.cancel();
+    if (target && (this.actIdle || this.act === 'bars')) this.cancel();
     if (!target && this.pointFn) this.idleAt = this.t + 0.5;
     this.pointFn = target;
     this.avoidFn = target ? avoid : null;
@@ -486,6 +549,52 @@ export class MelissaRig {
     return started;
   }
 
+  /**
+   * Show the walk: parallel bars pop up on the floor of her zone and she walks their length and
+   * back, a hand on each rail. Resolves when the bars have folded away (or a newer order cuts in).
+   */
+  walkBars(ms?: number): Promise<void> {
+    const started = this.begin('bars');
+    // the walkway runs along the floor line she is already on, so she never has to cross a rail to get in
+    const low = this.zy + this.zh - 42 * this.base;
+    this.barY = clamp(this.y, Math.min(this.fy0, low), Math.max(this.fy0, low));
+    const sc = (this.barS = this.base * this.depth(this.barY));
+    this.barL = clamp(this.zw - 128, 190, 560) / sc;
+    this.barX = this.zx + this.zw / 2;
+    // in at the nearer end
+    this.barDir = this.x <= this.barX ? 1 : -1;
+    const walk = this.barL - 2 * BAR_MOUTH;
+    this.barFrom = this.barX - (this.barDir * walk * sc) / 2;
+    // small careful steps at an easy walking cadence
+    this.barSteps = clamp(Math.round(walk / 46), 3, 7);
+    this.barStride = walk / this.barSteps;
+    this.barBeat = clamp(2.1 / this.barSteps, 0.3, 0.42);
+    const usual = 0.9 + 0.35 + 2 * this.barSteps * this.barBeat + 0.38 + 0.8 + 0.4;
+    this.barPace = ms === undefined ? 1 : clamp((ms / 1000 - 0.9) / (usual - 0.9), 0.4, 3);
+    this.barStage = 0;
+    this.destX = this.barFrom;
+    this.destY = this.barY;
+
+    // stand the bars up from nothing
+    this.barsOn = true;
+    this.barsQuick = false;
+    this.barPop = 0;
+    this.barPost = this.vBarPost = this.vBarDrop = this.barRailIn = 0;
+    this.barDrop = -50;
+    const half = this.barL / 2;
+    for (const span of this.parts.barSpans) {
+      span.setAttribute('x', String(-half));
+      span.setAttribute('width', String(this.barL));
+    }
+    for (const end of this.parts.barEnds) {
+      const side = Number(end.dataset.barEnd);
+      // a rail end is drawn for the left and mirrored for the right; a board just sits under its posts
+      end.setAttribute('transform', end.dataset.barAt === 'board' ? `translate(${side * (half - BAR_POST)} 0)` : `translate(${side * half} 0) scale(${-side} 1)`);
+    }
+    this.parts.barShadow.setAttribute('rx', String(half + 14));
+    return started;
+  }
+
   setIdle(on: boolean) {
     this.idle = on;
     if (!on && this.actIdle) this.cancel();
@@ -515,6 +624,10 @@ export class MelissaRig {
   dispose() {
     this.cancel();
     this.pointFn = null;
+    // leave the drawing as it was found, for whoever builds the next rig on it
+    this.setHandBack(false);
+    this.barFade = 0;
+    this.parts.barsFar.style.display = this.parts.barsNear.style.display = 'none';
   }
 
   // ---------------------------------------------------------------- frame
@@ -712,6 +825,12 @@ export class MelissaRig {
     if (this.act !== 'goto') this.halt();
     this.heavy = false;
     this.towFn = null;
+    if (this.barsOn) {
+      // cut short: the bars go at once
+      this.barsOn = false;
+      this.barsQuick = true;
+    }
+    this.setHandBack(false);
     this.act = 'none';
     this.actIdle = false;
     this.idleAt = this.t + rand(0.5, 1.2);
@@ -752,7 +871,169 @@ export class MelissaRig {
       this.lookAt(this.destX + this.face * 200, this.destY - 150 * this.scale);
       if (this.arrived) this.cancel();
     } else if (this.act === 'leap') this.runLeap();
+    else if (this.act === 'bars') this.runBars();
     else this.runTow();
+  }
+
+  /** a hand on each rail: `far` and `near` are how far ahead of her (in her units) each one holds */
+  private hold(dir: number, far: number, near: number, grip: number, liftFar: number, liftNear: number) {
+    const { l, r } = this.hands;
+    const s = this.barS;
+    // never past the end of a rail
+    const farEnd = (this.barL / 2) * BAR_FAR_K - 10;
+    const nearEnd = (this.barL / 2) * BAR_NEAR_K - 10;
+    const fx = this.barX + clamp((this.x - this.barX) / s + dir * far, BAR_SLANT / 2 - farEnd, BAR_SLANT / 2 + farEnd) * s;
+    const nx = this.barX + clamp((this.x - this.barX) / s + dir * near, -BAR_SLANT / 2 - nearEnd, -BAR_SLANT / 2 + nearEnd) * s;
+    this.reach(l, fx, this.barY + (BAR_FAR_Y - BAR_FAR_K * BAR_RAIL - 7 - liftFar) * s);
+    this.reach(r, nx, this.barY + (BAR_NEAR_Y - BAR_NEAR_K * BAR_RAIL - 7 - liftNear) * s);
+    l.reach = r.reach = 420;
+    l.grip = r.grip = grip;
+  }
+
+  /** The demonstration walk: to the bars, in, along to the far end, a turn, back, a flourish, and the bars fold away. */
+  private runBars() {
+    const p = this.tp;
+    const { l, r } = this.hands;
+    const s = this.barS;
+    const pace = this.barPace;
+    const n = this.barSteps;
+    const T = this.actT;
+    if (this.barStage === 0) {
+      // the bars are going up; she makes for the nearer end and watches them arrive
+      this.lookAt(this.barX, this.barY - 120 * s);
+      if (this.arrived) this.face = this.barDir;
+      if (this.arrived && T > 0.62) this.barNext();
+    } else if (this.barStage === 1) {
+      // take hold of both rails
+      const v = T / (0.35 * pace);
+      this.face = this.barDir;
+      this.hold(this.barDir, 50 + this.barStride, 6, smooth(v * 1.6), 0, 0);
+      p.ext -= 7 * hill(v, 0, 0.4, 0.6, 1);
+      p.happy = 1;
+      this.eyes(this.barDir * 4, -0.5);
+      if (v >= 1) this.barNext();
+    } else if (this.barStage === 2 || this.barStage === 4) {
+      // walk: little hops with the weight rolling from side to side, one hand sliding forward as the other holds
+      const dir = this.barStage === 2 ? this.barDir : -this.barDir;
+      const from = this.barStage === 2 ? this.barFrom : this.barFrom + this.barDir * (this.barL - 2 * BAR_MOUTH) * s;
+      const beat = this.barBeat * pace;
+      const half = this.barStride / 2;
+      this.face = dir;
+      this.y = this.destY = this.barY;
+      p.happy = 1;
+      this.eyes(dir * 4, -0.5);
+      if (this.reduced) {
+        // no bouncing: one smooth pass
+        const u = smooth(T / (n * beat));
+        this.x = this.destX = from + dir * this.barStride * n * s * u;
+        this.hold(dir, 50 + half, 6 + half, 1, 0, 0);
+        if (T >= n * beat) {
+          this.barStage = 4;
+          this.barNext();
+        }
+        return;
+      }
+      const i = Math.min(n - 1, Math.floor(T / beat));
+      const v = clamp(T / beat - i, 0, 1);
+      const a = this.beat(v, 0.2, 0.74, 8, 0);
+      this.x = this.destX = from + dir * this.barStride * s * (i + a);
+      const sway = (i % 2 ? 1 : -1) * Math.sin(Math.PI * v);
+      p.tilt += 3.4 * sway;
+      p.lean += dir * 3;
+      const slide = Math.sin(Math.PI * a) * 7;
+      if (i % 2 === 0) this.hold(dir, 50 + this.barStride * (1 - a), 6 + this.barStride * a * 0.6, 1, 0, slide);
+      else this.hold(dir, 50 + this.barStride * a, 6 + this.barStride * (1 - a) * 0.6, 1, slide, 0);
+      if (T >= n * beat) this.barNext();
+    } else if (this.barStage === 3) {
+      // at the far end: a little pivot hop, and round she goes
+      const v = T / (0.38 * pace);
+      this.beat(clamp(v, 0, 1), 0.25, 0.8, 13, 0);
+      this.face = v < 0.45 ? this.barDir : -this.barDir;
+      p.happy = 1;
+      if (v >= 1) this.barNext();
+    } else if (this.barStage === 5) {
+      // back where she started: a proud little flourish
+      const v = clamp(T / (0.8 * pace), 0, 1);
+      const env = hill(v, 0, 0.2, 0.8, 1);
+      if (!this.reduced) this.beat(v, 0.15, 0.7, 16, 0);
+      this.put(l, -66 + Math.sin(this.t * 16 - 1) * 4, -78, env);
+      this.put(r, 66 + Math.sin(this.t * 16 + 1) * 4, -78, env);
+      p.happy = 1;
+      if (v >= 1) {
+        this.barsOn = false;
+        this.barNext();
+      }
+    } else {
+      // the bars fold away; the walk is done when they have gone
+      p.happy = 1;
+      if (this.barFade < 0.02) this.cancel();
+    }
+  }
+
+  private barNext() {
+    this.barStage++;
+    this.actT = 0;
+  }
+
+  /** The bars themselves: posts spring up out of the boards, the rails drop on with a bounce; later they lift off and sink away. */
+  private drawBars(dt: number) {
+    const { parts } = this;
+    if (!this.barsOn && this.barFade < 0.02) {
+      if (this.barsDrawn) {
+        this.barsDrawn = false;
+        parts.barsFar.style.display = parts.barsNear.style.display = 'none';
+        this.setHandBack(false);
+      }
+      return;
+    }
+    const s = this.barS;
+    if (this.barsOn) this.barPop += dt;
+    const railsOn = this.barsOn && this.barPop > 0.2;
+    if (this.reduced) {
+      // no springing about: they are simply there, or not
+      this.barPost = this.barsOn ? 1 : 0;
+      this.barDrop = 0;
+    } else {
+      const steps = dt > 0.02 ? 2 : 1;
+      const h = dt / steps;
+      for (let i = 0; i < steps; i++) {
+        this.vBarPost += (300 * ((this.barsOn ? 1 : 0) - this.barPost) - 19 * this.vBarPost) * h;
+        this.barPost = Math.max(0, this.barPost + this.vBarPost * h);
+        this.vBarDrop += (380 * ((railsOn ? 0 : this.barsOn ? -50 : -34) - this.barDrop) - 15 * this.vBarDrop) * h;
+        this.barDrop += this.vBarDrop * h;
+      }
+    }
+    this.barRailIn += ((railsOn ? 1 : 0) - this.barRailIn) * ease(railsOn ? 18 : 12, dt);
+    this.barFade += ((this.barsOn ? 1 : 0) - this.barFade) * ease(this.barsOn ? 16 : this.barsQuick ? 22 : 9, dt);
+
+    if (!this.barsDrawn) {
+      this.barsDrawn = true;
+      parts.barsFar.style.display = parts.barsNear.style.display = '';
+    }
+    // she is between the rails only while she is on the walkway's floor line
+    const inside = this.act === 'bars' && this.barStage > 0 && this.barStage < 6;
+    this.setHandBack(inside && this.barStage !== 3 && this.barStage !== 5);
+    const place = `translate(${this.barX} ${this.barY}) scale(${s})`;
+    parts.barsFar.setAttribute('transform', place);
+    parts.barsNear.setAttribute('transform', place);
+    parts.barsFar.setAttribute('opacity', String(this.barFade));
+    parts.barsNear.setAttribute('opacity', String(this.barFade));
+    for (const post of parts.barPosts) post.setAttribute('transform', `scale(1 ${this.barPost})`);
+    for (const rail of parts.barRails) {
+      rail.setAttribute('transform', `translate(0 ${this.barDrop})`);
+      rail.setAttribute('opacity', String(this.barRailIn));
+    }
+    // her fingers wrap over the near rail, which is otherwise in front of her hand
+    const r = this.hands.r;
+    parts.barGrip.setAttribute('opacity', String(inside && r.aim ? r.g : 0));
+    parts.barGrip.setAttribute('transform', `translate(${((this.x + (this.cp.ox + r.x) * this.scale - this.barX) / s + BAR_SLANT / 2) / BAR_NEAR_K} 0)`);
+  }
+
+  /** put the left hand behind her body (it holds the far rail) or back in front */
+  private setHandBack(back: boolean) {
+    if (back === this.handBack) return;
+    this.handBack = back;
+    (back ? this.parts.back : this.parts.spin).appendChild(this.hands.l.el);
   }
 
   /** One big jump to the new zone: crouch, launch, tumble, squash down, a little settling hop. */
@@ -1463,6 +1744,8 @@ export class MelissaRig {
 
     parts.root.setAttribute('transform', `translate(${this.x + c.ox * s} ${this.y}) scale(${s}) translate(0 ${-GROUND})`);
     parts.air.setAttribute('transform', `translate(0 ${-up})`);
+    this.drawBars(dt);
+    if (this.handBack) parts.back.setAttribute('transform', `translate(${this.x + c.ox * s} ${this.y}) scale(${s}) translate(0 ${-GROUND - up})`);
     parts.spin.setAttribute('transform', `rotate(${c.spin} 0 -25)`);
     parts.tilt.setAttribute('transform', `rotate(${c.tilt} 0 ${GROUND})`);
     parts.shoe.setAttribute('transform', `scale(${f} 1) rotate(${c.heel} 46 ${GROUND}) rotate(${c.toe} 0 72)`);

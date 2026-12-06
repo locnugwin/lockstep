@@ -123,6 +123,11 @@ export interface MelissaHandle {
    * frame with her pulling hand's page position so the thing can follow it.
    */
   tow(from: PagePoint, to: PagePoint, onMove: (hand: PagePoint) => void): Promise<void>;
+  /**
+   * Show the walk: parallel bars pop up in her zone and she walks through them and back;
+   * resolves when the bars are gone (a newer order cuts it short).
+   */
+  walkBars(opts?: { ms?: number }): Promise<void>;
   /** wander and fidget on her own between tasks (on by default) */
   setIdle(on: boolean): void;
 }

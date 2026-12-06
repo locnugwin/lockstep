@@ -1,5 +1,5 @@
 import { useEffect, useId, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react';
-import { MelissaRig, now } from '@/avatar/rig';
+import { BAR_FAR_K, BAR_FAR_Y, BAR_NEAR_K, BAR_NEAR_Y, BAR_POST, BAR_RAIL, BAR_SLANT, MelissaRig, now } from '@/avatar/rig';
 import { createVoice } from '@/avatar/voice';
 import { createSpeaker, readingTime, silentSpeaker, type Speaker } from '@/coach/voice';
 import type { MelissaHandle, PagePoint, PageRect } from '@/live/types';
@@ -433,6 +433,7 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
       },
       perform: (move, ms) => rigRef.current?.perform(move, ms) ?? Promise.resolve(),
       tow: (from, to, onMove) => rigRef.current?.tow(from, to, onMove) ?? Promise.resolve(),
+      walkBars: (opts) => rigRef.current?.walkBars(opts?.ms) ?? Promise.resolve(),
       setIdle(on) {
         orders.current.idle = on;
         rigRef.current?.setIdle(on);
@@ -458,6 +459,20 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
         <g data-av="step" style={{ display: 'none' }}>
           <rect x={-52} y={-30} width={104} height={32} rx={6} className="fill-frost/30 stroke-tide/60" strokeWidth={2} strokeDasharray="7 5" />
         </g>
+        {/* the parallel bars she shows the walk on: boards and far rail behind her, near rail in front */}
+        <g data-av="bars-far" style={{ display: 'none' }}>
+          <ellipse data-av="bar-shadow" cx={0} cy={8} rx={160} ry={34} fill="#6b7385" opacity={0.14} />
+          <g data-bar-end={-1} data-bar-at="board">
+            <BarBoard />
+          </g>
+          <g data-bar-end={1} data-bar-at="board">
+            <BarBoard />
+          </g>
+          <g transform={`translate(${BAR_SLANT / 2} ${BAR_FAR_Y}) scale(${BAR_FAR_K})`}>
+            <BarSide far />
+          </g>
+        </g>
+        <g data-av="back" />
         <g data-av="root">
           {/* a mid grey, so it darkens the light page and still shows, faintly lighter, on the dark 3D view */}
           <ellipse data-av="shadow" cx={0} cy={92} rx={66} ry={7} fill="#6b7385" opacity={0.26} />
@@ -505,6 +520,13 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
               <Hand side="l" />
               <Hand side="r" />
             </g>
+          </g>
+        </g>
+        <g data-av="bars-near" style={{ display: 'none' }}>
+          <g transform={`translate(${-BAR_SLANT / 2} ${BAR_NEAR_Y}) scale(${BAR_NEAR_K})`}>
+            <BarSide />
+            {/* her fingers, over the rail */}
+            <rect data-av="bar-grip" x={-9} y={-BAR_RAIL - 7} width={18} height={9.5} rx={4.7} className="fill-frost" opacity={0} />
           </g>
         </g>
       </svg>
@@ -561,5 +583,55 @@ function Hand({ side }: { side: 'l' | 'r' }) {
       <rect data-av={`finger-${side}`} x={2} y={-5} width={29} height={10} rx={5} />
       <circle r={13} />
     </g>
+  );
+}
+
+/** One side of the parallel bars, drawn with the floor at y = 0: two height-adjustable posts and the handrail on top. */
+function BarSide({ far = false }: { far?: boolean }) {
+  // the far side is a touch lighter, as if further off
+  const ink = far ? '#434c5e' : '#2e3440';
+  const steel = far ? '#c6ced9' : '#b3bdcc';
+  const shade = far ? '#9da8ba' : '#8490a5';
+  const thick = far ? 8 : 9.5;
+  const top = -BAR_RAIL - thick / 2;
+  return (
+    <>
+      {[-1, 1].map((side) => (
+        <g key={side} data-bar-end={side} data-bar-at="rail">
+          <g data-av="bar-post">
+            <rect x={BAR_POST - 2.8} y={-BAR_RAIL + 3} width={5.6} height={BAR_RAIL - 58} fill={steel} />
+            <rect x={BAR_POST - 1.9} y={-BAR_RAIL + 3} width={1.5} height={BAR_RAIL - 58} fill="white" opacity={0.6} />
+            <rect x={BAR_POST - 4.6} y={-60} width={9.2} height={58} rx={2} fill={ink} />
+            <rect x={BAR_POST - 5.8} y={-63} width={11.6} height={6} rx={2.5} fill={ink} />
+            <rect x={BAR_POST - 9} y={-5} width={18} height={5} rx={2} fill={ink} />
+            <circle cx={BAR_POST + 7.5} cy={-52} r={3.5} fill={ink} />
+            <circle cx={BAR_POST + 7.5} cy={-52} r={1.2} fill={steel} />
+          </g>
+        </g>
+      ))}
+      <g data-av="bar-rail">
+        <rect data-bar-span="" x={-150} y={top} width={300} height={thick} rx={thick / 2} fill={steel} />
+        <rect data-bar-span="" x={-150} y={top + 1.3} width={300} height={2.4} rx={1.2} fill="white" opacity={0.75} />
+        <rect data-bar-span="" x={-150} y={top + thick - 2.4} width={300} height={2.4} rx={1.2} fill={shade} />
+        {[-1, 1].map((side) => (
+          <g key={side} data-bar-end={side} data-bar-at="rail">
+            <rect x={BAR_POST - 5} y={top + thick - 1} width={10} height={6.5} rx={2} fill={ink} />
+            <rect x={-3} y={top - 1} width={8.5} height={thick + 2} rx={3.2} fill={ink} />
+          </g>
+        ))}
+      </g>
+    </>
+  );
+}
+
+/** A base board: a pale plank lying across the walkway under one pair of posts. */
+function BarBoard() {
+  return (
+    <>
+      {/* slanted the way the view is: its far end sits to the right of its near end */}
+      <path d="M-31 29 L15 29 L15 34 L-31 34Z" fill="#c9b08a" stroke="#c9b08a" strokeWidth={3} strokeLinejoin="round" />
+      <path d="M-11 -33 L27 -33 L15 29 L-31 29Z" fill="#e6d3b3" stroke="#e6d3b3" strokeWidth={3} strokeLinejoin="round" />
+      <path d="M-5 -24 L-21 20 M11 -27 L-3 23" fill="none" stroke="#d6bf99" strokeWidth={1.5} strokeLinecap="round" opacity={0.7} />
+    </>
   );
 }

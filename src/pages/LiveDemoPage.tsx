@@ -30,6 +30,7 @@ type Stage =
   | 'idle' // cameras and 3D running, waiting for a tap
   | 'intro' // she is introducing herself
   | 'ready' // waiting for the thumbs up
+  | 'demo' // thumbs up seen: she walks the parallel bars to show the walk
   | 'countdown'
   | 'walk'
   | 'safety' // a possible fall stopped the walk
@@ -190,11 +191,11 @@ export default function LiveDemoPage() {
   const watch = useRef(new SafetyWatch());
   const moments = useRef<SafetyEvent[]>([]);
   const saidDuring = useRef(new Set<number>());
-  const startCountdown = useCallback(async () => {
-    if (stageRef.current !== 'intro' && stageRef.current !== 'ready') return;
+  /** 3-2-1, then the 30 seconds */
+  const countIn = useCallback(async () => {
     const id = ++run.current;
     go('countdown');
-    void say(lines.confirmed);
+    void say(lines.yourTurn);
     void melissa.current?.perform('cheer', 1200);
     for (let left = COUNTDOWN_SECONDS; left >= 1; left--) {
       setCount(left);
@@ -207,8 +208,24 @@ export default function LiveDemoPage() {
     cams.startCapture();
     setElapsed(0);
     go('walk');
-    void say(lines.go);
+    void say(lines.off);
   }, [go, say, cams]);
+
+  /** the thumbs up (or Space): she shows the walk on the parallel bars, then counts the person in */
+  const startCountdown = useCallback(async () => {
+    const s = stageRef.current;
+    // Space again during her demonstration skips the rest of it
+    if (s === 'demo') return void countIn();
+    if (s !== 'intro' && s !== 'ready') return;
+    const id = ++run.current;
+    go('demo');
+    const spoken = say(lines.demo);
+    await melissa.current?.walkBars();
+    if (run.current !== id) return;
+    await spoken;
+    if (run.current !== id) return;
+    void countIn();
+  }, [go, say, countIn]);
 
   const thumbs = useThumbsUp(cams.primaryVideoRef, cams.primaryPoseRef as Parameters<typeof useThumbsUp>[1], {
     enabled: stage === 'ready' || stage === 'intro',
@@ -539,7 +556,7 @@ export default function LiveDemoPage() {
       if (e.code !== 'Space' || e.repeat || (e.target as HTMLElement)?.closest('input, select, textarea')) return;
       const s = stageRef.current;
       if (s === 'idle') void startIntro();
-      else if (s === 'intro' || s === 'ready') void startCountdown();
+      else if (s === 'intro' || s === 'ready' || s === 'demo') void startCountdown();
       else if (s === 'debrief') next();
       else return;
       e.preventDefault();

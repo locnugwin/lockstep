@@ -7,11 +7,11 @@ import type { MelissaHandle, MelissaMove, PagePoint, PageRect } from '@/live/typ
  * zone on the left, a dark panel for the 3D view with a dot to point at, and a card to tow in.
  *
  * Everything can also be driven from the URL, so a headless screenshot can catch a state:
- *   ?do=squat            any move, or point | unpoint | tow | hop | walk | home | goto (&to=x,y) | wait; several with commas, run in turn
+ *   ?do=squat            any move, or point | unpoint | tow | bars (&ms=) | hop | walk | home | goto (&to=x,y) | wait; several with commas, run in turn
  *   ?say=Hello+there     a line to speak (&tone=worry, &mute=1)
  *   ?at=500              ms to wait before starting (default 500)
  *   ?idle=0              no idling, so poses are repeatable
- *   ?zone=sim            start in the dark panel
+ *   ?zone=sim            start in the dark panel (&w=450 sets the width of the left zone in px)
  *   ?dot=0.5,0.4         where the dot is in the panel (fractions), &orbit=1 to keep it circling
  *   ?avoid=1             the dot sits on a stand-in for the replayed legs that she must not stand on
  *                        (&box=280,420,0.5,0.3: its size in px, and where in it the dot is)
@@ -141,6 +141,7 @@ export default function MelissaPlayground() {
     if (name === 'point') return Promise.resolve(point(true));
     if (name === 'unpoint') return Promise.resolve(point(false));
     if (name === 'tow') return tow();
+    if (name === 'bars') return timed('walkBars', () => m.walkBars(params.get('ms') ? { ms: Number(params.get('ms')) } : undefined));
     if (name === 'hop') return hop('sim', true);
     if (name === 'walk') return hop('sim', false);
     if (name === 'home') return hop('left', true);
@@ -220,6 +221,9 @@ export default function MelissaPlayground() {
         >
           keep off the legs
         </button>
+        <button type="button" className={button} onClick={() => void act('bars')}>
+          walk the bars
+        </button>
         <button type="button" className={button} onClick={() => void tow()}>
           tow card
         </button>
@@ -283,7 +287,7 @@ export default function MelissaPlayground() {
       </div>
 
       <div className="relative flex min-h-0 flex-1">
-        <div ref={leftRef} className="relative w-1/3 shrink-0">
+        <div ref={leftRef} className="relative w-1/3 shrink-0" style={params.get('w') ? { width: Number(params.get('w')) } : undefined}>
           <p className="p-4 text-sm text-ink-soft">
             Her zone (the left third). Taps: {taps}
             <br />
