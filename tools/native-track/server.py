@@ -20,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import legid  # noqa: E402
 import track  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2] / 'debug-sessions'
@@ -87,6 +88,12 @@ def worker():
             took = track.track_session(models, sdir, KEYS, status)
             status['done'][sdir.name] = round(took, 1)
             print(f'{sdir.name}: tracked in {took:.1f}s', flush=True)
+            # which leg is which, from how each looks (prosthesis vs natural leg): legs.json
+            if 'x' in KEYS:
+                try:
+                    legid.write(sdir)
+                except Exception:
+                    traceback.print_exc()
         except Exception as e:
             traceback.print_exc()
             status['failed'][sdir.name] = str(e)

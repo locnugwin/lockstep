@@ -428,6 +428,86 @@ const MAX_LAG_SEC = 0.6
 /** swap the cameras when the "side" one sees the hips this many times wider than the "front" one */
 const SWAP_MARGIN = 2
 
+/** knees closer than this (share of the leg's length) in a side view are on top of each other */
+const KNEE_COLLAPSE = 0.1
+/** ...while the ankles are at least this far apart: the legs are not simply side by side */
+const ANKLES_APART = 0.2
+/** how far a knee must bend backward (°) to be moved, and how many times further than the
+ * other leg's (a collapsed knee is clearly the odd one out) */
+const KNEE_WRONG = 30
+const KNEE_WRONG_RATIO = 2
+
+/**
+ * In a side view the pose model sometimes puts both knees on the same knee, the near natural
+ * one, when the other leg is behind it (a prosthetic socket it does not read as a knee): that
+ * leg's line then runs from its hip to the wrong knee and back to its own foot, bent backward
+ * or with its thigh and shin the wrong lengths. When both knees coincide but the ankles are
+ * apart, the leg that looks wrong gets its knee rebuilt from its hip and ankle with its usual
+ * thigh and shin (lengths from the frames where the knees are apart), bent toward the toes.
+ */
+function splitCollapsedKnees(frames: RawFrame[], aspect: number): RawFrame[] {
+  const P = (p: Lm) => ({ x: p.x * aspect, y: p.y })
+  const d = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y)
+  const legs = { left: [23, 25, 27], right: [24, 26, 28] } as const
+  const med = (v: number[]) => (v.length ? v.sort((a, b) => a - b)[v.length >> 1] : NaN)
+  const lens = (img: Lm[], side: Side) => {
+    const [h, k, a] = legs[side].map((j) => P(img[j]))
+    return { thigh: d(h, k), shin: d(k, a) }
+  }
+  const legLen = med(frames.filter((f) => f.img).map((f) => (lens(f.img!, 'left').thigh + lens(f.img!, 'left').shin + lens(f.img!, 'right').thigh + lens(f.img!, 'right').shin) / 2))
+  if (!Number.isFinite(legLen) || legLen <= 0) return frames
+  const apart = frames.filter((f) => f.img && d(P(f.img[25]), P(f.img[26])) > 2 * KNEE_COLLAPSE * legLen)
+  const usual = {} as Record<Side, { thigh: number; shin: number }>
+  for (const side of ['left', 'right'] as const)
+    usual[side] = { thigh: med(apart.map((f) => lens(f.img!, side).thigh)), shin: med(apart.map((f) => lens(f.img!, side).shin)) }
+  if (![usual.left, usual.right].every((u) => u.thigh > 0 && u.shin > 0)) return frames
+  return frames.map((f) => {
+    const img = f.img
+    if (!img) return f
+    if (d(P(img[25]), P(img[26])) > KNEE_COLLAPSE * legLen || d(P(img[27]), P(img[28])) < ANKLES_APART * legLen) return f
+    // the way the feet point is forward
+    const dir = Math.sign(img[31].x + img[32].x - img[29].x - img[30].x)
+    if (!dir) return f
+    const wrong = (side: Side) => {
+      const [h, k, a] = legs[side].map((j) => P(img[j]))
+      const ux = a.x - h.x
+      const uy = a.y - h.y
+      const len = Math.hypot(ux, uy) || 1
+      // knee's offset from the hip-ankle line, + = toward the toes
+      const off = (((k.x - h.x) * uy - (k.y - h.y) * ux) / len) * Math.sign(uy || 1) * dir
+      const v1 = { x: h.x - k.x, y: h.y - k.y }
+      const v2 = { x: a.x - k.x, y: a.y - k.y }
+      const flex = 180 - (Math.acos(Math.max(-1, Math.min(1, (v1.x * v2.x + v1.y * v2.y) / (Math.hypot(v1.x, v1.y) * Math.hypot(v2.x, v2.y) || 1)))) * 180) / Math.PI
+      // bone lengths in 2-D change too much with the angle to the camera to judge by
+      return off < 0 ? flex : 0
+    }
+    const wl = wrong('left')
+    const wr = wrong('right')
+    const side: Side = wl >= wr ? 'left' : 'right'
+    if (Math.max(wl, wr) < KNEE_WRONG || Math.max(wl, wr) < KNEE_WRONG_RATIO * Math.min(wl, wr)) return f
+    const [hj, kj, aj] = legs[side]
+    const h = P(img[hj])
+    const a = P(img[aj])
+    // the other leg's length now vs usual: how foreshortened this frame is (walking at an angle)
+    const o: Side = side === 'left' ? 'right' : 'left'
+    const ol = lens(img, o)
+    const scale = Math.max(0.8, Math.min(1.2, (ol.thigh + ol.shin) / (usual[o].thigh + usual[o].shin)))
+    const thigh = usual[side].thigh * scale
+    const shin = usual[side].shin * scale
+    const dist = Math.max(1e-6, Math.min(thigh + shin - 1e-6, d(h, a)))
+    const u = { x: (a.x - h.x) / (d(h, a) || 1), y: (a.y - h.y) / (d(h, a) || 1) }
+    // perpendicular toward the toes
+    let n = { x: -u.y, y: u.x }
+    if (Math.sign(n.x) !== dir) n = { x: -n.x, y: -n.y }
+    const along = (thigh * thigh - shin * shin + dist * dist) / (2 * dist)
+    const up = Math.sqrt(Math.max(0, thigh * thigh - along * along))
+    const k = { x: h.x + u.x * along + n.x * up, y: h.y + u.y * along + n.y * up }
+    const out = img.slice()
+    out[kj] = { ...img[kj], x: k.x / aspect, y: k.y }
+    return { ...f, img: out }
+  })
+}
+
 /**
  * Two live cameras recorded on one clock -> cleaned view tracks, measured camera delay and
  * the fused 3-D recording. `raw` frames carry seconds since the recording started.
@@ -438,13 +518,16 @@ export function buildTwoCamRecording(
   duration: number,
   prostheticSide?: Side,
   fps = 30,
+  /** rebuild a knee the pose model put on the other leg (the browser's model does this) */
+  splitKnees = true,
 ) {
-  const track = (v: 'side' | 'front'): ViewTrack => {
-    const gated = raw[v].map((f) => {
+  const track = (v: 'side' | 'front', isSide: boolean): ViewTrack => {
+    const seen = raw[v].map((f) => {
       if (!f.img) return f
       const legVis = [25, 26, 27, 28].reduce((s, i) => s + f.img![i].visibility, 0) / 4
       return legVis < MIN_LEG_VIS ? { t: f.t, img: null, world: null } : f
     })
+    const gated = isSide && splitKnees ? splitCollapsedKnees(seen, aspect[v]) : seen
     // clean up on the camera's own frame times, then put both cameras on one fps timeline
     // (they share a clock). Resampling first would feed the clean-up interpolated frames.
     const cleaned = cleanupClip(gated, aspect[v], { labelTrust: 0.3, limb: aboveKnee(prostheticSide) }).frames
@@ -454,7 +537,7 @@ export function buildTwoCamRecording(
   // the cameras may have been picked the wrong way round: the side camera is the one that
   // sees the hips overlapping (narrow), the front one sees them side by side
   const swapped = facesCamera(raw.side, aspect.side) > SWAP_MARGIN * facesCamera(raw.front, aspect.front)
-  const [side, front] = swapped ? [track('front'), track('side')] : [track('side'), track('front')]
+  const [side, front] = swapped ? [track('front', true), track('side', false)] : [track('side', true), track('front', false)]
   // the phone's feed usually arrives a little after the webcam's: find that delay (from the
   // feet's up-and-down timing, which both cameras see; else from the fused skeleton)
   const maxLag = Math.round(MAX_LAG_SEC * fps)

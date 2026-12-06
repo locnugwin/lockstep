@@ -136,29 +136,113 @@ def iou(a, b) -> float:
     return inter / u if u > 0 else 0.0
 
 
+# Subject choice. Other people are often in shot (someone sitting in the background), and
+# close to the camera only the subject's legs show, so "the tallest box" or "the box that
+# overlaps the last one" can lock onto a bystander for good. Instead, boxes are linked into
+# tracks over the whole clip first, and people who stay put for a long time are left out.
+LINK_IOU = 0.3
+LINK_GAP_S = 0.3
+#: a track that lasts this long (s) ...
+STILL_MIN_S = 2.0
+#: ... while its centre and height stay within this share of the frame is a bystander
+STILL_RANGE = 0.12
+
+
+def link_tracks(dets: list[list[np.ndarray]], fps: float) -> list[list[int]]:
+    """track id of every box: greedy IoU matching to tracks seen within LINK_GAP_S"""
+    last: dict[int, tuple[int, np.ndarray]] = {}
+    ids: list[list[int]] = []
+    nxt = 0
+    gap = max(1, round(LINK_GAP_S * fps))
+    for i, boxes in enumerate(dets):
+        live = {k: b for k, (j, b) in last.items() if i - j <= gap}
+        pairs = sorted(((iou(b, lb), bi, k) for bi, b in enumerate(boxes) for k, lb in live.items()), reverse=True)
+        got: dict[int, int] = {}
+        used: set[int] = set()
+        for o, bi, k in pairs:
+            if o < LINK_IOU or bi in got or k in used:
+                continue
+            got[bi] = k
+            used.add(k)
+        row = []
+        for bi, b in enumerate(boxes):
+            k = got.get(bi)
+            if k is None:
+                k, nxt = nxt, nxt + 1
+            last[k] = (i, b)
+            row.append(k)
+        ids.append(row)
+    return ids
+
+
+def bystanders(dets: list[list[np.ndarray]], ids: list[list[int]], fps: float, W: int, H: int) -> set[int]:
+    """tracks of people who stay in one place for a long time (left out while anyone else moves).
+    Judged on the box's centre-x and top edge (the head): the bottom and height change whenever
+    the subject walks in front of them."""
+    pts: dict[int, list[np.ndarray]] = {}
+    for boxes, row in zip(dets, ids):
+        for b, k in zip(boxes, row):
+            pts.setdefault(k, []).append(np.asarray(b, np.float64))
+    still, moving = set(), False
+    for k, v in pts.items():
+        a = np.array(v)
+        sig = np.column_stack([(a[:, 0] + a[:, 2]) / 2 / W, a[:, 1] / H])
+        spread = (np.percentile(sig, 95, axis=0) - np.percentile(sig, 5, axis=0)).max()
+        if len(v) >= STILL_MIN_S * fps and spread < STILL_RANGE:
+            still.add(k)
+        elif spread >= STILL_RANGE:
+            moving = True
+    if not moving:
+        return set()
+    # pieces of the same bystander's track (broken where detection dropped them) count too
+    med = {k: np.median(np.array(v), axis=0) for k, v in pts.items()}
+    for k in list(pts):
+        if k not in still and any(iou(med[k], med[s]) > 0.5 for s in still):
+            still.add(k)
+    return still
+
+
 def track_video(models: Models, path: str, keys: list[str], progress=None) -> dict:
-    """every frame: detect people, follow the subject (overlap with last box, else tallest), pose them"""
+    """detect people in every frame, pick the subject (see link_tracks / bystanders), then pose them"""
     cap = cv2.VideoCapture(path)
     W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    out = {k: [] for k in keys}
-    last = None
-    n = 0
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30
+    if not 5 <= fps <= 240:
+        fps = 30
+    # pass 1: detection only
+    dets: list[list[np.ndarray]] = []
     while True:
         ok, img = cap.read()
         if not ok:
             break
+        dets.append(models.detect(img))
+        if progress:
+            progress(len(dets) // 2)
+    cap.release()
+    n_frames = len(dets)
+    ids = link_tracks(dets, fps)
+    skip = bystanders(dets, ids, fps, W, H)
+    # the subject in each frame: continue the chosen track where possible, else the tallest
+    chosen: list[np.ndarray | None] = []
+    cur = None
+    for boxes, row in zip(dets, ids):
+        cand = [(b, k) for b, k in zip(boxes, row) if k not in skip]
+        pick = next(((b, k) for b, k in cand if k == cur), None)
+        if pick is None and cand:
+            pick = max(cand, key=lambda c: c[0][3] - c[0][1])
+        chosen.append(pick[0] if pick else None)
+        cur = pick[1] if pick else cur
+    # pass 2: pose the subject
+    cap = cv2.VideoCapture(path)
+    out = {k: [] for k in keys}
+    n = 0
+    while n < n_frames:
+        ok, img = cap.read()
+        if not ok:
+            break
         t = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
-        boxes = models.detect(img)
-        box = None
-        if boxes:
-            if last is not None:
-                best = max(boxes, key=lambda b: iou(b, last))
-                if iou(best, last) > 0.1:
-                    box = best
-            if box is None:
-                box = max(boxes, key=lambda b: b[3] - b[1])
-        last = box
+        box = chosen[n]
         for k in keys:
             if box is None:
                 out[k].append([round(t, 4), None])
@@ -168,7 +252,7 @@ def track_video(models: Models, path: str, keys: list[str], progress=None) -> di
             out[k].append([round(t, 4), [round(float(v), 5) for v in flat]])
         n += 1
         if progress:
-            progress(n)
+            progress(n_frames // 2 + n // 2)
     return {k: {'W': W, 'H': H, 'frames': v} for k, v in out.items()}
 
 

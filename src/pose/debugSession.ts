@@ -3,6 +3,7 @@ import type { RawFrame } from './cleanup'
 import type { Recording, Side } from './landmarks'
 import { buildRecording } from './recording'
 import { aboveKnee, buildTwoCamRecording } from './twoView'
+import { applyLegIdentity, loadLegIdentity } from './legIdentity'
 
 /** Dev server only: write a file of a recorded session to debug-sessions/<session>/ (see vite.config.ts). */
 export function saveDebug(session: string, file: string, body: Blob | string) {
@@ -66,10 +67,13 @@ export async function loadSession(name: string): Promise<{ recording: Recording 
   if (!res.ok) throw new Error(`session ${name} not found`)
   const S = await res.json()
   const knee: Side | undefined = S.prostheticKnee ?? undefined
+  const legs = await loadLegIdentity(name)
+  const fix = (view: string, frames: RawFrame[]) => applyLegIdentity(frames, legs?.views[view]?.browser)
   if (S.kind === 'single') {
-    const { recording } = buildRecording(S.raw as RawFrame[], { aspect: S.aspect, lifted: S.lifted, limb: aboveKnee(knee) })
+    const { recording } = buildRecording(fix('video', S.raw as RawFrame[]), { aspect: S.aspect, lifted: S.lifted, limb: aboveKnee(knee) })
     return { recording, kind: 'single' }
   }
-  const { recording } = buildTwoCamRecording(S.raw, S.aspect, S.duration, knee, S.fps ?? 30)
+  const raw = { side: fix('side', S.raw.side), front: fix('front', S.raw.front) }
+  const { recording } = buildTwoCamRecording(raw, S.aspect, S.duration, knee, S.fps ?? 30)
   return { recording, kind: 'two-camera' }
 }
