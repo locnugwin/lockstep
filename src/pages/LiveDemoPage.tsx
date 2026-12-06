@@ -9,7 +9,7 @@ import { Celebration } from '@/live/Celebration';
 import { Melissa } from '@/live/Melissa';
 import { PlanPanel } from '@/live/PlanPanel';
 import SimStage from '@/live/SimStage';
-import type { MelissaHandle, MelissaMove, PageRect, SimHandle } from '@/live/types';
+import type { MelissaHandle, PageRect, SimHandle } from '@/live/types';
 import { useLiveCams } from '@/live/useLiveCams';
 import type { Recording } from '@/pose/landmarks';
 import type { Limb } from '@/pose/limb';
@@ -842,7 +842,7 @@ export default function LiveDemoPage() {
 
       {/* avatar picker and voice tuning: press "s". (The moves it lists are the boxed avatars'; Melissa
           here acts out the ones she knows.) */}
-      <DevSettings onSpeak={(text) => void melissa.current?.speak(text)} onMove={(move) => MOVES.has(move) && void melissa.current?.perform(move as MelissaMove)} />
+      <DevSettings onSpeak={(text) => void melissa.current?.speak(text)} onMove={(move) => void melissa.current?.perform(move)} />
     </div>
   );
 }
@@ -850,7 +850,6 @@ export default function LiveDemoPage() {
 // ---------- pieces ----------
 
 /** the moves Melissa can act out when asked from the developer settings */
-const MOVES = new Set<string>(['squat', 'balance', 'heel-raise', 'side-step', 'march', 'weight-shift', 'stretch', 'step-up', 'cheer', 'wave', 'nod', 'think', 'peek']);
 
 const PILL =
   'inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-medium text-ink shadow-[0_2px_10px_rgba(46,52,64,0.12)] transition hover:bg-tide-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide active:scale-95';

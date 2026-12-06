@@ -1,4 +1,6 @@
-import { useEffect, useId, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from 'react';
+import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react';
+import { useCharacter } from '@/avatar/characters';
+import { LiveBody } from '@/avatar/characters/parts';
 import { BAR_FAR_K, BAR_FAR_Y, BAR_NEAR_K, BAR_NEAR_Y, BAR_POST, BAR_RAIL, BAR_SLANT, MelissaRig, now } from '@/avatar/rig';
 import { createVoice } from '@/avatar/voice';
 import { createSpeaker, readingTime, silentSpeaker, type Speaker } from '@/coach/voice';
@@ -12,6 +14,10 @@ import type { MelissaHandle, PagePoint, PageRect } from '@/live/types';
  *
  * What she says runs word by word in a bubble above her head, in time with her voice
  * (ElevenLabs through /coach/speak, else the browser's voice, else mouthed in silence).
+ *
+ * The developer settings can swap her for another avatar (src/avatar/characters). The same rig
+ * then moves that drawing, with everything she can do: its Art is drawn in her place, and its
+ * own animator and moves come along.
  */
 
 type MelissaProps = {
@@ -245,13 +251,21 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
     avoid: null,
     zone: null,
   });
-  const [voice] = useState(createVoice);
+  const character = useCharacter();
+  // Melissa herself is drawn here, part by part (the pylon telescopes, the trainer's heel lifts)
+  const herself = character.id === 'melissa';
+  const voice = useMemo(() => createVoice(character.voiceId), [character.voiceId]);
   const [firstZone] = useState(zone);
   const clip = useId();
 
   // the rig and the caption: built once, redrawn every frame
   useEffect(() => {
-    const rig = new MelissaRig(layerRef.current!, orders.current.zone ?? firstZone, { w: window.innerWidth, h: window.innerHeight });
+    const rig = new MelissaRig(
+      layerRef.current!,
+      orders.current.zone ?? firstZone,
+      { w: window.innerWidth, h: window.innerHeight },
+      character.id === 'melissa' ? undefined : character,
+    );
     rig.setIdle(orders.current.idle);
     rig.pointAt(orders.current.point, orders.current.avoid);
     const caption = new Caption(bubbleRef.current!, hintRef.current!);
@@ -303,7 +317,7 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
       caption.clear();
       rigRef.current = captionRef.current = null;
     };
-  }, [voice, firstZone]);
+  }, [voice, firstZone, character]);
 
   // the parent moved or resized her zone: stay inside it, no drama
   const { x, y, w, h } = zone;
@@ -354,6 +368,7 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
       };
       caption.begin(text, tone);
       rig.attention();
+      character.onSpeak?.(rig);
 
       let said = false;
       if (!sp.muted) {
@@ -390,7 +405,11 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
       rig.speaking = rig.miming = false;
       sp.live = null;
       caption.end();
-      if (tone !== 'worry') rig.cheerUp();
+      if (tone !== 'worry') {
+        // each avatar meets the end of a line in its own way
+        if (character.onSpoken) character.onSpoken(rig);
+        else rig.cheerUp();
+      }
       const settle = sp.settle;
       sp.settle = null;
       settle?.();
@@ -431,7 +450,10 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
         orders.current.avoid = target ? (opts?.avoid ?? null) : null;
         rigRef.current?.pointAt(target, orders.current.avoid);
       },
-      perform: (move, ms) => rigRef.current?.perform(move, ms) ?? Promise.resolve(),
+      perform(move, ms) {
+        if (move === 'bounce') rigRef.current?.cheerUp(2);
+        return rigRef.current?.perform(move, ms) ?? Promise.resolve();
+      },
       tow: (from, to, onMove) => rigRef.current?.tow(from, to, onMove) ?? Promise.resolve(),
       walkBars: (opts) => rigRef.current?.walkBars(opts?.ms) ?? Promise.resolve(),
       stomp: (target, onLand, opts) => rigRef.current?.stomp(target, onLand, opts?.bounces) ?? Promise.resolve(),
@@ -441,7 +463,7 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
       },
     };
     return handle;
-  }, [voice]);
+  }, [voice, character]);
 
   function tap() {
     rigRef.current?.cheerUp();
@@ -452,6 +474,10 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
     e.preventDefault();
     tap();
   }
+
+  const tappable = onTap
+    ? ({ role: 'button', tabIndex: 0, 'aria-label': `${character.name}, your coach`, onClick: tap, onKeyDown: key, style: { pointerEvents: 'auto', cursor: 'pointer' } } as const)
+    : ({ 'aria-hidden': true } as const);
 
   return (
     <>
@@ -474,55 +500,58 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
           </g>
         </g>
         <g data-av="back" />
-        <g data-av="root">
-          {/* a mid grey, so it darkens the light page and still shows, faintly lighter, on the dark 3D view */}
-          <ellipse data-av="shadow" cx={0} cy={92} rx={66} ry={7} fill="#6b7385" opacity={0.26} />
-          <g data-av="air">
-            <g
-              data-av="spin"
-              {...(onTap
-                ? { role: 'button', tabIndex: 0, 'aria-label': 'Melissa, your coach', onClick: tap, onKeyDown: key, style: { pointerEvents: 'auto', cursor: 'pointer' } }
-                : { 'aria-hidden': true })}
-              className="outline-none"
-            >
-              <g data-av="tilt">
-                <g data-av="upper">
-                  {/* easier to tap than a thin pylon */}
-                  <rect x={-24} y={0} width={48} height={70} fill="transparent" />
-                  <rect data-av="pylon" x={-7} y={6} width={14} height={66} className="fill-[#81a1c1]" />
-                  <g data-av="top">
-                    <rect x={-17} y={-4} width={34} height={12} rx={4} className="fill-ink" stroke="white" strokeOpacity={0.22} strokeWidth={1} />
-                    <g data-av="squash">
-                      <path d={SOCKET} className="fill-tide" />
-                      <path d="M-48 -100 C-48 -70 -42 -46 -32 -26" fill="none" stroke="white" strokeOpacity={0.5} strokeWidth={6} strokeLinecap="round" />
-                      <g data-av="face">
-                        <Eye x={-18.6} y={-73.8} />
-                        <Eye x={20.6} y={-75.8} />
-                        <path data-av="smile" d="M-6 -53.8 Q1 -46.8 8 -53.8" fill="none" className="stroke-canvas" strokeWidth={3.5} strokeLinecap="round" />
-                        <ellipse data-av="open" cx={1} cy={-50.8} rx={5.6} ry={5} className="fill-canvas" style={{ display: 'none' }} />
+        {!herself && (
+          <g data-av="root" key={character.id}>
+            <LiveBody value={tappable}>
+              <character.Art />
+            </LiveBody>
+          </g>
+        )}
+        {herself && (
+          <g data-av="root">
+            {/* a mid grey, so it darkens the light page and still shows, faintly lighter, on the dark 3D view */}
+            <ellipse data-av="shadow" cx={0} cy={92} rx={66} ry={7} fill="#6b7385" opacity={0.26} />
+            <g data-av="air">
+              <g data-av="spin" {...tappable} className="outline-none">
+                <g data-av="tilt">
+                  <g data-av="upper">
+                    {/* easier to tap than a thin pylon */}
+                    <rect x={-24} y={0} width={48} height={70} fill="transparent" />
+                    <rect data-av="pylon" x={-7} y={6} width={14} height={66} className="fill-[#81a1c1]" />
+                    <g data-av="top">
+                      <rect x={-17} y={-4} width={34} height={12} rx={4} className="fill-ink" stroke="white" strokeOpacity={0.22} strokeWidth={1} />
+                      <g data-av="squash">
+                        <path d={SOCKET} className="fill-tide" />
+                        <path d="M-48 -100 C-48 -70 -42 -46 -32 -26" fill="none" stroke="white" strokeOpacity={0.5} strokeWidth={6} strokeLinecap="round" />
+                        <g data-av="face">
+                          <Eye x={-18.6} y={-73.8} />
+                          <Eye x={20.6} y={-75.8} />
+                          <path data-av="smile" d="M-6 -53.8 Q1 -46.8 8 -53.8" fill="none" className="stroke-canvas" strokeWidth={3.5} strokeLinecap="round" />
+                          <ellipse data-av="open" cx={1} cy={-50.8} rx={5.6} ry={5} className="fill-canvas" style={{ display: 'none' }} />
+                        </g>
                       </g>
                     </g>
                   </g>
-                </g>
-                {/* the red trainer, its own part so the heel can lift */}
-                <g data-av="shoe">
-                  <clipPath id={clip}>
-                    <path d={SHOE} />
-                  </clipPath>
-                  <path d={SHOE} fill={RED} />
-                  <g clipPath={`url(#${clip})`} className="fill-canvas stroke-canvas">
-                    <circle cx={46} cy={89} r={12} stroke="none" />
-                    <rect x={-23} y={67} width={7} height={30} stroke="none" />
-                    <path d="M6 86 L13 72 M14 86 L21 74" strokeWidth={3.2} fill="none" />
+                  {/* the red trainer, its own part so the heel can lift */}
+                  <g data-av="shoe">
+                    <clipPath id={clip}>
+                      <path d={SHOE} />
+                    </clipPath>
+                    <path d={SHOE} fill={RED} />
+                    <g clipPath={`url(#${clip})`} className="fill-canvas stroke-canvas">
+                      <circle cx={46} cy={89} r={12} stroke="none" />
+                      <rect x={-23} y={67} width={7} height={30} stroke="none" />
+                      <path d="M6 86 L13 72 M14 86 L21 74" strokeWidth={3.2} fill="none" />
+                    </g>
+                    <rect x={-24.5} y={84} width={73} height={6.5} rx={3.2} className="fill-canvas" />
                   </g>
-                  <rect x={-24.5} y={84} width={73} height={6.5} rx={3.2} className="fill-canvas" />
                 </g>
+                <Hand side="l" />
+                <Hand side="r" />
               </g>
-              <Hand side="l" />
-              <Hand side="r" />
             </g>
           </g>
-        </g>
+        )}
         <g data-av="bars-near" style={{ display: 'none' }}>
           <g transform={`translate(${-BAR_SLANT / 2} ${BAR_NEAR_Y}) scale(${BAR_NEAR_K})`}>
             <BarSide />

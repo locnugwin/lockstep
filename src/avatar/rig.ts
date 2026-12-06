@@ -5,8 +5,11 @@
  *
  * `MelissaRig` is the roaming coach of /live (src/live/Melissa.tsx): she lives on a layer over
  * the whole page, gets about by pogo hops, and can leap between zones, point at things, act
- * out exercises and tow a panel in. `AvatarRig` below it is the older, boxed-in rig that
- * src/components/CoachAvatar.tsx still uses.
+ * out exercises and tow a panel in. Given another avatar's shape and animator
+ * (src/avatar/characters) it moves that drawing instead, with all of the same: a soft body
+ * squashes where her pylon telescopes, one on legs walks and bends its knees, a floater glides.
+ * `AvatarRig` below it is the older, boxed-in rig that src/components/CoachAvatar.tsx and the
+ * avatar picker's portraits still use.
  *
  * She is drawn in her own units with the ground at y = 90 and x = 0 down her middle. Parts
  * are found by `data-av`.
@@ -78,8 +81,14 @@ type Pose = {
 const pose = (): Pose => ({ ext: 0, squash: 0, tilt: 0, lean: 0, heel: 0, toe: 0, spin: 0, air: 0, ox: 0, oy: 0, lookX: 0, lookY: 0, happy: 0, squint: 0, shadowX: 0, shadowY: 0, step: 0 });
 
 type HandState = {
-  el: SVGGElement;
-  finger: SVGGraphicsElement;
+  /** null for an avatar with no hands (the skull) */
+  el: SVGGElement | null;
+  finger: SVGGraphicsElement | null;
+  /** the turn one of the avatar's own moves gives it, degrees */
+  rot: number;
+  /** where it is in the units of the group it is drawn in (the same as x, y for Melissa) */
+  lx: number;
+  ly: number;
   sign: number;
   // where it is now, in her units
   x: number;
@@ -102,7 +111,7 @@ type HandState = {
 };
 
 type Move = MelissaMove | 'wiggle' | 'dust' | 'look' | 'tiptoe';
-type Act = 'none' | 'move' | 'goto' | 'leap' | 'tow' | 'bars' | 'stomp';
+type Act = 'none' | 'move' | 'own' | 'goto' | 'leap' | 'tow' | 'bars' | 'stomp';
 
 /** how long each move takes when not told otherwise (seconds), and how many times it repeats */
 const MOVES: Record<Move, [number, number]> = {
@@ -126,7 +135,8 @@ const MOVES: Record<Move, [number, number]> = {
 };
 
 /** what she gets up to on her own, and how often */
-const IDLE: [Move | 'wander' | 'bounce', number][] = [
+type IdleKind = Move | 'wander' | 'bounce' | `own:${string}`;
+const IDLE: [IdleKind, number][] = [
   ['wander', 5],
   ['bounce', 1.6],
   ['look', 2.4],
@@ -139,7 +149,7 @@ const IDLE: [Move | 'wander' | 'bounce', number][] = [
   ['think', 0.5],
 ];
 /** the quiet ones, for while she talks or when motion should be kept down */
-const IDLE_CALM: [Move | 'wander' | 'bounce', number][] = [
+const IDLE_CALM: [IdleKind, number][] = [
   ['look', 3],
   ['weight-shift', 1.5],
   ['nod', 0.8],
@@ -259,7 +269,7 @@ export class MelissaRig {
   private greeted = -99;
 
   // what she is doing
-  private act: Act = 'none';
+  private doing: Act = 'none';
   private actT = 0;
   private actDur = 0;
   private actMove: Move = 'wave';
@@ -275,7 +285,8 @@ export class MelissaRig {
   private idle = true;
   private idleAt = 0.7;
   private idleGap = 1;
-  private idleLast: Move | 'wander' | 'bounce' = 'look';
+  private idleLast: IdleKind = 'look';
+  private readonly idleKinds: [IdleKind, number][];
 
   private pointFn: (() => PagePoint | null) | null = null;
   private ptX = 0;
@@ -362,23 +373,37 @@ export class MelissaRig {
   private stompT = 1;
   private shadowDim = 1;
 
+  // another avatar than Melissa herself: how its body is held, what moves its own parts, and its own moves
+  private readonly shape: RigShape | null;
+  private readonly animate: Animator | null;
+  private readonly own: { id: string; ms: number }[];
+  private bp: BodyPose = {};
+  private ownName = '';
+  // getting about on legs or in the air rather than by hops
+  private going = 0;
+  private goDir = 0;
+  private phase = 0;
+  private hover = 0;
+  private lastUp = 0;
+  private vy = 0;
+
   private readonly parts: {
     root: SVGGElement;
     air: SVGGElement;
     spin: SVGGElement;
     tilt: SVGGElement;
-    shoe: SVGGElement;
+    shoe: SVGGElement | null;
     upper: SVGGElement;
-    pylon: SVGRectElement;
+    pylon: SVGRectElement | null;
     top: SVGGElement;
     squash: SVGGElement;
-    face: SVGGElement;
+    face: SVGGElement | null;
     shadow: SVGEllipseElement;
     step: SVGGElement;
     eyes: SVGGElement[];
     eyeAt: [number, number][];
-    smile: SVGElement;
-    open: SVGEllipseElement;
+    smile: SVGElement | null;
+    open: SVGEllipseElement | null;
     /** hands that are behind her body for now (the one on the far rail) are drawn in here */
     back: SVGGElement;
     barsFar: SVGGElement;
@@ -392,25 +417,38 @@ export class MelissaRig {
   };
   private readonly hands: Record<Side, HandState>;
 
-  /** `layer` is the SVG that holds her (in page pixels); she starts in the middle of the zone's floor */
-  constructor(layer: SVGSVGElement, zone: PageRect, viewport: { w: number; h: number }) {
+  /**
+   * `layer` is the SVG that holds her (in page pixels); she starts in the middle of the zone's floor.
+   * `body` is given for any avatar but Melissa herself (src/avatar/characters): the same rig then
+   * moves that drawing, and the avatar's animator moves whatever else it has.
+   */
+  constructor(
+    layer: SVGSVGElement,
+    zone: PageRect,
+    viewport: { w: number; h: number },
+    body?: { shape: RigShape; animate?: (root: SVGGElement) => Animator; moves?: { id: string; ms: number }[] },
+  ) {
+    const opt = <T extends Element>(name: string) => layer.querySelector<T>(`[data-av="${name}"]`);
     const q = <T extends Element>(name: string) => {
-      const el = layer.querySelector<T>(`[data-av="${name}"]`);
-      if (!el) throw new Error(`Melissa is missing her ${name} part`);
+      const el = opt<T>(name);
+      if (!el) throw new Error(`The avatar is missing its ${name} part`);
       return el;
     };
+    const shape = (this.shape = body?.shape ?? null);
+    this.own = body?.moves ?? [];
+    this.idleKinds = [...IDLE, ...this.own.map((m): [IdleKind, number] => [`own:${m.id}`, 1.5])];
     const eyes = [...layer.querySelectorAll<SVGGElement>('[data-av="eye"]')];
     this.parts = {
       root: q('root'),
       air: q('air'),
       spin: q('spin'),
       tilt: q('tilt'),
-      shoe: q('shoe'),
+      shoe: shape ? null : q('shoe'),
       upper: q('upper'),
-      pylon: q('pylon'),
+      pylon: shape ? null : q('pylon'),
       top: q('top'),
       squash: q('squash'),
-      face: q('face'),
+      face: opt('face'),
       shadow: q('shadow'),
       step: q('step'),
       eyes,
@@ -418,8 +456,8 @@ export class MelissaRig {
         const [x, y] = (eye.dataset.o ?? '0,0').split(',');
         return [Number(x), Number(y)];
       }),
-      smile: q('smile'),
-      open: q('open'),
+      smile: opt('smile'),
+      open: opt('open'),
       back: q('back'),
       barsFar: q('bars-far'),
       barsNear: q('bars-near'),
@@ -433,11 +471,14 @@ export class MelissaRig {
     const hand = (side: Side): HandState => {
       const s = side === 'l' ? -1 : 1;
       return {
-        el: q(`hand-${side}`),
-        finger: q(`finger-${side}`),
+        el: shape ? opt(`hand-${side}`) : q(`hand-${side}`),
+        finger: shape ? opt(`finger-${side}`) : q(`finger-${side}`),
+        rot: 0,
+        lx: 0,
+        ly: 0,
         sign: s,
-        x: s * REST_X,
-        y: CHEST_Y + REST_Y,
+        x: shape ? shape.hands[side][0] : s * REST_X,
+        y: shape ? shape.hands[side][1] : CHEST_Y + REST_Y,
         p: 0,
         ang: 0,
         g: 0,
@@ -462,6 +503,13 @@ export class MelissaRig {
     this.scale = this.base * this.depth(this.y);
     this.capX = this.x;
     this.capY = this.y - 240 * this.scale;
+    if (shape) this.chestY = shape.shoulderY;
+    this.animate = body?.animate?.(this.parts.root) ?? null;
+  }
+
+  /** how this avatar gets about: Melissa and most others hop */
+  private get gait() {
+    return this.shape?.gait ?? 'hop';
   }
 
   // ---------------------------------------------------------------- commands
@@ -480,12 +528,12 @@ export class MelissaRig {
   zone(zone: PageRect, how: 'quiet' | 'walk' | 'leap'): Promise<void> {
     if (how === 'quiet') {
       // the bars would be left standing in the wrong place
-      if (this.act === 'bars') this.cancel();
+      if (this.doing === 'bars') this.cancel();
       // keep her place in the zone as it moves or stretches under her
       const fx = (this.x - this.ax0) / Math.max(1, this.ax1 - this.ax0);
       const fy = (this.y - this.fy0) / Math.max(1, this.ay1 - this.fy0);
       this.fit(zone);
-      if ((this.act === 'none' || this.actIdle) && !this.pointFn) {
+      if ((this.doing === 'none' || this.actIdle) && !this.pointFn) {
         const dx = mix(this.ax0, this.ax1, clamp(fx, 0, 1)) - this.x;
         const dy = mix(this.fy0, this.ay1, clamp(fy, 0, 1)) - this.y;
         if (this.t - this.resizedAt < 0.6 || Math.hypot(dx, dy) < 160) {
@@ -540,7 +588,7 @@ export class MelissaRig {
 
   /** `avoid` gives the page box of the whole thing the target is on, for her to stand clear of */
   pointAt(target: (() => PagePoint | null) | null, avoid: (() => PageRect | null) | null = null) {
-    if (target && (this.actIdle || this.act === 'bars' || this.act === 'stomp')) this.cancel();
+    if (target && (this.actIdle || this.doing === 'bars' || this.doing === 'stomp')) this.cancel();
     if (!target && this.pointFn) this.idleAt = this.t + 0.5;
     this.pointFn = target;
     this.avoidFn = target ? avoid : null;
@@ -551,11 +599,35 @@ export class MelissaRig {
     this.ptSettled = false;
   }
 
-  /** act something out on the spot */
-  perform(move: MelissaMove, ms?: number): Promise<void> {
-    const started = this.begin('move');
-    this.play(move, ms === undefined ? undefined : ms / 1000);
+  /** act something out on the spot: an exercise or gesture, or one of this avatar's own moves */
+  perform(move: string, ms?: number): Promise<void> {
+    const own = this.own.find((m) => m.id === move);
+    if (!own && !(move in MOVES)) return Promise.resolve();
+    const started = this.begin(own ? 'own' : 'move');
+    if (own) this.playOwn(own.id, (ms ?? own.ms) / 1000, false);
+    else this.play(move as Move, ms === undefined ? undefined : ms / 1000);
     return started;
+  }
+
+  /** one of the avatar's own moves, when it has nothing else to do (src/avatar/characters call this) */
+  act(name: string, ms: number) {
+    if (this.pointFn || (this.doing !== 'none' && !this.actIdle)) return;
+    this.cancel();
+    this.halt();
+    this.playOwn(name, ms / 1000, true);
+  }
+
+  /** look pleased for a while */
+  smile(ms = 1200) {
+    this.happyUntil = Math.max(this.happyUntil, this.t + ms / 1000);
+  }
+
+  private playOwn(name: string, seconds: number, idle: boolean) {
+    this.doing = 'own';
+    this.actIdle = idle;
+    this.ownName = name;
+    this.actT = 0;
+    this.actDur = Math.max(0.2, seconds);
   }
 
   /** see MelissaHandle.tow; `onMove` gets the same object every frame */
@@ -657,14 +729,14 @@ export class MelissaRig {
   /** she is about to say something: stop wandering off and drop whatever she was fiddling with */
   attention() {
     if (this.actIdle) this.cancel();
-    if (this.act === 'none' && !this.pointFn) this.halt();
+    if (this.doing === 'none' && !this.pointFn) this.halt();
     this.idleAt = this.t + rand(1.2, 2);
   }
 
   /** a happy little hop (a tap, the end of a line) */
   cheerUp(bounces = 1) {
     this.happyUntil = this.t + 1.1;
-    if (this.act === 'none' || this.actIdle) this.bounces = Math.max(this.bounces, bounces);
+    if (this.doing === 'none' || this.actIdle) this.bounces = Math.max(this.bounces, bounces);
   }
 
   pointer(x: number, y: number) {
@@ -709,17 +781,17 @@ export class MelissaRig {
     }
 
     if (this.actIdle && (this.pointFn || !this.idle)) this.cancel();
-    if (this.act !== 'none') this.runAct(dt);
+    if (this.doing !== 'none') this.runAct(dt);
     else if (this.pointFn) this.runPoint(dt);
     else if (this.idle) this.runIdle();
 
     // left to herself she stays in her zone (it may have just been resized)
-    if (this.act === 'none' || this.actIdle) {
+    if (this.doing === 'none' || this.actIdle) {
       this.destX = clamp(this.destX, this.ax0, this.ax1);
       this.destY = clamp(this.destY, this.ay0, this.ay1);
     }
     // (up on something she is stomping she keeps her size: it is not further away, just higher)
-    if (this.act !== 'leap' && !(this.act === 'stomp' && this.stompStage > 1)) this.scale += (this.base * this.depth(this.y) - this.scale) * ease(6, dt);
+    if (this.doing !== 'leap' && !(this.doing === 'stomp' && this.stompStage > 1)) this.scale += (this.base * this.depth(this.y) - this.scale) * ease(6, dt);
 
     this.travel(dt);
 
@@ -766,6 +838,28 @@ export class MelissaRig {
   private travel(dt: number) {
     const p = this.tp;
     const s = this.scale;
+    if (this.gait !== 'hop' && this.hop === 0) {
+      // on legs or in the air: steadily over, striding or leaning into the glide; a bounce is still a hop on the spot
+      const dx = this.destX - this.x;
+      const dy = this.destY - this.y;
+      const far = Math.hypot(dx, dy);
+      const walks = this.gait === 'walk';
+      let amount = 0;
+      if (far > 2.5) {
+        const pace = Math.min((far / s) * 3 + 70, this.fleeing ? 520 : 330) * (walks ? 0.62 : 1) * (this.heavy ? 0.5 : 1) * (this.reduced ? 0.7 : 1);
+        const step = Math.min(far, pace * s * dt);
+        this.x += (dx / far) * step;
+        this.y += (dy / far) * step;
+        this.phase += dt * (walks ? 9 : 11);
+        amount = Math.min(1, far / (30 * s));
+        if (Math.abs(dx) > 16 * s && this.doing !== 'tow' && (this.doing !== 'none' || !this.pointFn)) this.face = sign(dx);
+        this.goDir += (dx / far - this.goDir) * ease(8, dt);
+        p.tilt += (dx / far) * (walks ? 3 : 11) * amount;
+        if (walks) p.air = Math.max(p.air, Math.abs(Math.cos(this.phase)) * 3 * amount);
+      } else this.phase = 0;
+      this.going += (amount - this.going) * ease(12, dt);
+      if (far > 2.5 || this.bounces <= 0) return;
+    }
     if (this.hop === 0) {
       const dx = this.destX - this.x;
       const dy = this.destY - this.y;
@@ -788,7 +882,7 @@ export class MelissaRig {
       this.hopAir = Math.sqrt((8 * this.hopH) / GRAVITY) * (this.heavy ? 1.15 : 1);
       this.hopDir = go && Math.abs(dx) > 6 ? sign(dx) : 0;
       // she turns to face where she is going (unless her eyes are on a load or on what she points at)
-      if (go && Math.abs(dx) > 16 * s && this.act !== 'tow' && (this.act !== 'none' || !this.pointFn)) this.face = sign(dx);
+      if (go && Math.abs(dx) > 16 * s && this.doing !== 'tow' && (this.doing !== 'none' || !this.pointFn)) this.face = sign(dx);
       if (!go) this.bounces--;
       this.hopT = 0;
       this.hop = 1;
@@ -816,6 +910,11 @@ export class MelissaRig {
       p.squash -= 0.05 * k;
       p.tilt += this.hopDir * (8 - 11 * u) * k;
       p.toe += 14 * Math.sin(Math.PI * u) * k;
+      if (this.gait === 'hop') {
+        this.going += ((this.hopDir ? 1 : 0) - this.going) * ease(12, dt);
+        this.goDir += (this.hopDir - this.goDir) * ease(8, dt);
+        this.phase += dt * 11;
+      }
       if (u >= 1) {
         this.hop = 3;
         this.hopT = 0;
@@ -826,6 +925,7 @@ export class MelissaRig {
     } else {
       const more = Math.hypot(this.destX - this.x, this.destY - this.y) > 2.5;
       if (!more) this.rolling = false;
+      if (this.gait === 'hop' && !more) this.going += -this.going * ease(12, dt);
       if (this.hopT >= (more || this.bounces > 0 ? (this.heavy ? 0.11 : 0.07) : 0.14)) this.hop = 0;
     }
   }
@@ -852,7 +952,7 @@ export class MelissaRig {
   private begin(act: Act): Promise<void> {
     this.cancel();
     this.halt();
-    this.act = act;
+    this.doing = act;
     this.actT = 0;
     this.actIdle = false;
     return new Promise<void>((resolve) => {
@@ -868,14 +968,14 @@ export class MelissaRig {
 
   /** drop the current act where it stands (its promise resolves) */
   private cancel() {
-    if (this.act === 'none') return;
+    if (this.doing === 'none') return;
     const c = this.cp;
     // keep her where the act had put her, rather than snapping back
     this.x += c.ox * this.scale;
     this.y += c.oy * this.scale;
     c.ox = c.oy = c.shadowY = 0;
     c.spin = 0;
-    if (this.act === 'stomp') {
+    if (this.doing === 'stomp') {
       // cut short while up on the thing: she drops back to her floor line
       const drop = this.stompStage > 1 ? this.stompFloor - this.y : 0;
       if (drop > 4) {
@@ -885,7 +985,7 @@ export class MelissaRig {
       this.stompFn = this.stompLand = null;
     }
     this.falling = c.air > 2 && this.hop !== 2;
-    if (this.act !== 'goto') this.halt();
+    if (this.doing !== 'goto') this.halt();
     this.heavy = false;
     this.towFn = null;
     if (this.barsOn) {
@@ -894,7 +994,7 @@ export class MelissaRig {
       this.barsQuick = true;
     }
     this.setHandBack(false);
-    this.act = 'none';
+    this.doing = 'none';
     this.actIdle = false;
     this.idleAt = this.t + rand(0.5, 1.2);
     this.resolve();
@@ -904,7 +1004,7 @@ export class MelissaRig {
   private play(move: Move, seconds?: number, idle = false, variant = 0) {
     const [usual, reps] = MOVES[move];
     const dur = seconds ?? usual;
-    this.act = 'move';
+    this.doing = 'move';
     this.actIdle = idle;
     this.actMove = move;
     this.actT = 0;
@@ -926,16 +1026,19 @@ export class MelissaRig {
 
   private runAct(dt: number) {
     this.actT += dt;
-    if (this.act === 'move') {
+    if (this.doing === 'move') {
       const u = Math.min(1, this.actT / this.actDur);
       this.pose(this.actMove, u);
       if (u >= 1) this.cancel();
-    } else if (this.act === 'goto') {
+    } else if (this.doing === 'own') {
+      // the avatar's animator plays it out (see draw); the body just stands by
+      if (this.actT >= this.actDur) this.cancel();
+    } else if (this.doing === 'goto') {
       this.lookAt(this.destX + this.face * 200, this.destY - 150 * this.scale);
       if (this.arrived) this.cancel();
-    } else if (this.act === 'leap') this.runLeap();
-    else if (this.act === 'bars') this.runBars();
-    else if (this.act === 'stomp') this.runStomp();
+    } else if (this.doing === 'leap') this.runLeap();
+    else if (this.doing === 'bars') this.runBars();
+    else if (this.doing === 'stomp') this.runStomp();
     else this.runTow();
   }
 
@@ -1287,7 +1390,7 @@ export class MelissaRig {
       parts.barsFar.style.display = parts.barsNear.style.display = '';
     }
     // she is between the rails only while she is on the walkway's floor line
-    const inside = this.act === 'bars' && this.barStage > 0 && this.barStage < 6;
+    const inside = this.doing === 'bars' && this.barStage > 0 && this.barStage < 6;
     this.setHandBack(inside && this.barStage !== 3 && this.barStage !== 5);
     const place = `translate(${this.barX} ${this.barY}) scale(${s})`;
     parts.barsFar.setAttribute('transform', place);
@@ -1301,13 +1404,14 @@ export class MelissaRig {
     }
     // her fingers wrap over the near rail, which is otherwise in front of her hand
     const r = this.hands.r;
-    parts.barGrip.setAttribute('opacity', String(inside && r.aim ? r.g : 0));
+    parts.barGrip.setAttribute('opacity', String(inside && r.aim && !this.shape ? r.g : 0));
     parts.barGrip.setAttribute('transform', `translate(${((this.x + (this.cp.ox + r.x) * this.scale - this.barX) / s + BAR_SLANT / 2) / BAR_NEAR_K} 0)`);
   }
 
   /** put the left hand behind her body (it holds the far rail) or back in front */
   private setHandBack(back: boolean) {
-    if (back === this.handBack) return;
+    // only Melissa's hands float free of her body; another avatar's stay where its arms are
+    if (back === this.handBack || this.shape || !this.hands.l.el) return;
     this.handBack = back;
     (back ? this.parts.back : this.parts.spin).appendChild(this.hands.l.el);
   }
@@ -1617,7 +1721,7 @@ export class MelissaRig {
       }
       return;
     }
-    const kinds = calm ? IDLE_CALM : IDLE;
+    const kinds = calm ? IDLE_CALM : this.idleKinds;
     let total = 0;
     for (const kind of kinds) if (kind[0] !== this.idleLast) total += kind[1];
     let roll = Math.random() * total;
@@ -1631,7 +1735,10 @@ export class MelissaRig {
     this.idleLast = pick;
     this.idleGap = calm ? rand(1.4, 2.6) : rand(0.6, 1.5);
     this.idleAt = t + this.idleGap;
-    if (pick === 'wander') {
+    if (pick.startsWith('own:')) {
+      const own = this.own.find((m) => `own:${m.id}` === pick);
+      if (own) this.playOwn(own.id, own.ms / 1000, true);
+    } else if (pick === 'wander') {
       // somewhere else on the floor, not just a shuffle
       const span = this.ax1 - this.ax0;
       let x = rand(this.ax0, this.ax1);
@@ -1643,14 +1750,14 @@ export class MelissaRig {
       if (Math.random() < 0.5) this.happyUntil = t + 0.9;
     } else if (pick === 'look') {
       this.play('look', rand(1.3, 2), true, Math.floor(Math.random() * 3));
-    } else if (pick === 'weight-shift') this.play(pick, calm ? 3 : 2.2, true);
-    else if (pick === 'stretch') this.play(pick, 2.8, true);
-    else if (pick === 'think') this.play(pick, 2, true);
+    } else if (pick === 'weight-shift') this.play('weight-shift', calm ? 3 : 2.2, true);
+    else if (pick === 'stretch') this.play('stretch', 2.8, true);
+    else if (pick === 'think') this.play('think', 2, true);
     else if (pick === 'peek') {
       // toward the cameras and the 3D view
       this.face = 1;
-      this.play(pick, 2, true);
-    } else this.play(pick, undefined, true);
+      this.play('peek', 2, true);
+    } else this.play(pick as Move, undefined, true);
   }
 
   // ---------------------------------------------------------------- poses
@@ -2003,41 +2110,109 @@ export class MelissaRig {
 
   private draw(dt: number) {
     const c = this.cp;
-    const { parts } = this;
+    const { parts, shape } = this;
     const s = this.scale;
     const t = this.t;
     // turning is a paper flip of the body; it never quite reaches edge-on
-    const f = Math.abs(this.flip) < 0.1 ? (this.flip < 0 ? -0.1 : 0.1) : this.flip;
+    const flip = Math.abs(this.flip) < 0.1 ? (this.flip < 0 ? -0.1 : 0.1) : this.flip;
+    // only an avatar drawn side-on needs turning round
+    const f = shape && !shape.turns ? 1 : flip;
+    const gait = this.gait;
+    const pose = this.bp;
+    // a floater hangs in the air, except while it is throwing its weight about
+    const hang = gait === 'float' && this.doing !== 'stomp' ? (shape?.hover?.[0] ?? 16) + Math.sin(t * 1.9) * (shape?.hover?.[1] ?? 4) : 0;
+    this.hover += (hang - this.hover) * ease(6, dt);
+    const lift = this.hover + (pose.lift ?? 0);
     const up = c.air - c.oy;
     this.lagged += (up - this.lagged) * ease(10, dt);
     const lag = clamp((up - this.lagged) * 0.55, -16, 16);
+    if (dt > 0) this.vy += ((up - this.lastUp) / dt - this.vy) * ease(20, dt);
+    this.lastUp = up;
 
-    // lifting the heel swings the ankle up and forward about the toe; the body rides on the ankle
-    const ha = c.heel * DEG;
-    const ankleX = 46 - 46 * Math.cos(ha) + 18 * Math.sin(ha);
-    const ankleY = 18 - 46 * Math.sin(ha) - 18 * Math.cos(ha);
-    const squash = c.squash;
-
-    parts.root.setAttribute('transform', `translate(${this.x + c.ox * s} ${this.y}) scale(${s}) translate(0 ${-GROUND})`);
-    parts.air.setAttribute('transform', `translate(0 ${-up})`);
+    const shift = pose.dx ?? 0;
+    parts.root.setAttribute('transform', `translate(${this.x + (c.ox + shift) * s} ${this.y}) scale(${s}) translate(0 ${-GROUND})`);
+    parts.air.setAttribute('transform', `translate(0 ${-(up + lift)})`);
     this.drawBars(dt);
     if (this.handBack) parts.back.setAttribute('transform', `translate(${this.x + c.ox * s} ${this.y}) scale(${s}) translate(0 ${-GROUND - up})`);
-    parts.spin.setAttribute('transform', `rotate(${c.spin} 0 -25)`);
-    parts.tilt.setAttribute('transform', `rotate(${c.tilt} 0 ${GROUND})`);
-    parts.shoe.setAttribute('transform', `scale(${f} 1) rotate(${c.heel} 46 ${GROUND}) rotate(${c.toe} 0 72)`);
-    parts.upper.setAttribute('transform', `translate(${f * ankleX} ${ankleY}) rotate(${c.lean} 0 72) scale(${f} 1)`);
-    parts.pylon.setAttribute('y', String(6 - c.ext));
-    parts.pylon.setAttribute('height', String(66 + c.ext));
-    parts.top.setAttribute('transform', `translate(0 ${-c.ext})`);
-    parts.squash.setAttribute('transform', `translate(0 -2) scale(${1 + squash * 0.8} ${1 - squash}) translate(0 2)`);
+
+    // where a hand's spot (in the spin group's units) is in the units its own group is drawn in
+    let local = (x: number, y: number): [number, number] => [x, y];
+    let world = local;
+    let turn = 0;
+    let drop = 0;
+    if (!shape) {
+      // Melissa herself: lifting the heel swings the ankle up and forward about the toe; the body rides on the ankle
+      const ha = c.heel * DEG;
+      const ankleX = 46 - 46 * Math.cos(ha) + 18 * Math.sin(ha);
+      const ankleY = 18 - 46 * Math.sin(ha) - 18 * Math.cos(ha);
+      const squash = c.squash;
+      parts.spin.setAttribute('transform', `rotate(${c.spin} 0 -25)`);
+      parts.tilt.setAttribute('transform', `rotate(${c.tilt} 0 ${GROUND})`);
+      parts.shoe!.setAttribute('transform', `scale(${f} 1) rotate(${c.heel} 46 ${GROUND}) rotate(${c.toe} 0 72)`);
+      parts.upper.setAttribute('transform', `translate(${f * ankleX} ${ankleY}) rotate(${c.lean} 0 72) scale(${f} 1)`);
+      parts.pylon!.setAttribute('y', String(6 - c.ext));
+      parts.pylon!.setAttribute('height', String(66 + c.ext));
+      parts.top.setAttribute('transform', `translate(0 ${-c.ext})`);
+      parts.squash.setAttribute('transform', `translate(0 -2) scale(${1 + squash * 0.8} ${1 - squash}) translate(0 2)`);
+      // her chest, roughly: the hands hang off it so they follow every lean and crouch
+      const a = (c.lean + c.tilt) * DEG;
+      this.chestX = f * ankleX + (137 + c.ext) * Math.sin(a) + 18 * Math.sin(c.tilt * DEG);
+      this.chestY = 72 + ankleY - (137 + c.ext) * Math.cos(a);
+    } else {
+      // Any other avatar. Melissa's pylon telescopes; these take the same crouch and stretch their own
+      // way: a soft body squashes, one on legs sinks and bends its knees, a floater dips in the air.
+      const [cx, cy] = shape.center ?? [0, -30];
+      const give = shape.squash ?? 1;
+      let squash = c.squash * give;
+      let rise = 0;
+      let sink = 0;
+      if (gait === 'hop') squash += -c.ext / 170 - (c.heel / 31) * 0.1;
+      else if (gait === 'walk') {
+        sink = clamp(-c.ext * 0.9, 0, 50);
+        rise = (shape.foot ?? 0) * Math.sin(c.heel * DEG) + Math.max(0, c.ext) * 0.25;
+        squash *= 0.6;
+      } else {
+        sink = -c.ext * 0.6 - c.heel * 0.3;
+        squash += -c.ext / 600;
+      }
+      squash = clamp(squash, -0.24, 0.42);
+      // a floater turns about its middle, anything standing leans from its feet
+      const py = gait === 'float' ? cy : GROUND;
+      turn = c.tilt + c.lean + (pose.lean ?? 0);
+      drop = sink - rise;
+      const more = (pose.spin ?? 0) !== 0 || (pose.grow ?? 1) !== 1 ? `translate(${cx} ${cy}) rotate(${pose.spin ?? 0}) scale(${pose.grow ?? 1}) translate(${-cx} ${-cy})` : '';
+      parts.spin.setAttribute('transform', `rotate(${c.spin} ${cx} ${cy})`);
+      parts.tilt.setAttribute('transform', `rotate(${turn} 0 ${py})`);
+      parts.upper.setAttribute('transform', `translate(0 ${drop}) scale(${f} 1)`);
+      parts.top.setAttribute('transform', more);
+      const sy = gait === 'float' ? cy : GROUND;
+      parts.squash.setAttribute('transform', `translate(0 ${sy}) scale(${1 + squash * 0.8} ${1 - squash}) translate(0 ${-sy})`);
+
+      const a = turn * DEG;
+      const sin = Math.sin(a);
+      const cos = Math.cos(a);
+      // the shoulders ride on the body: down with a crouch or a squash, round with a lean
+      const sh = sy + (shape.shoulderY - sy) * (1 - squash) + drop;
+      this.chestX = -(sh - py) * sin;
+      this.chestY = py + (sh - py) * cos;
+      world = (x, y) => {
+        const lx = x * f;
+        const ly = y + drop - py;
+        return [lx * cos - ly * sin, py + lx * sin + ly * cos];
+      };
+      local = (x, y) => {
+        const wy = y - py;
+        return [(x * cos + wy * sin) / f, py - x * sin + wy * cos - drop];
+      };
+    }
 
     // the shadow shrinks and fades as she leaves the ground
-    const high = Math.max(0, c.air + c.shadowY);
+    const high = Math.max(0, c.air + c.shadowY + lift);
     parts.shadow.setAttribute('cx', String(c.shadowX));
     parts.shadow.setAttribute('cy', String(92 + c.oy + c.shadowY));
-    parts.shadow.setAttribute('rx', String(SHADOW * (1 - Math.min(0.6, high / 170)) * (c.oy < -4 ? 0.72 : 1)));
+    parts.shadow.setAttribute('rx', String((shape?.shadow ?? SHADOW) * (1 - Math.min(0.6, high / 170)) * (c.oy < -4 ? 0.72 : 1)));
     // off her own floor (up on a letter) she has no ground to cast one on
-    const grounded = !(this.act === 'stomp' && this.stompStage > 1 && this.stompStage < 6);
+    const grounded = !(this.doing === 'stomp' && this.stompStage > 1 && this.stompStage < 6);
     this.shadowDim += ((grounded ? 1 : 0) - this.shadowDim) * ease(grounded ? 30 : 14, dt);
     parts.shadow.setAttribute('opacity', String(0.26 * (1 - Math.min(0.7, high / 330)) * this.shadowDim));
 
@@ -2047,17 +2222,27 @@ export class MelissaRig {
       parts.step.setAttribute('opacity', String(c.step));
     } else parts.step.style.display = 'none';
 
-    // her chest, roughly: the hands hang off it so they follow every lean and crouch
-    const a = (c.lean + c.tilt) * DEG;
-    this.chestX = f * ankleX + (137 + c.ext) * Math.sin(a) + 18 * Math.sin(c.tilt * DEG);
-    this.chestY = 72 + ankleY - (137 + c.ext) * Math.cos(a);
     for (const side of SIDES) {
       const h = this.hands[side];
       let gx = this.chestX + h.tx;
       let gy = this.chestY + h.ty;
-      if (h.aim) {
+      let sx = this.chestX + h.sign * 30;
+      let rot = 0;
+      if (shape) {
+        // Melissa's hand poses, scaled to this avatar's own reach and hung from where its hands rest
+        const rest = shape.hands[side];
+        const k = shape.handScale ?? 1;
+        gx = this.chestX + (h.tx / REST_X) * Math.abs(rest[0]);
+        gy = this.chestY + rest[1] - shape.shoulderY + (h.ty - REST_Y) * k;
+        sx = this.chestX + h.sign * shape.shoulder;
+      }
+      const held = pose.hands?.[side];
+      if (held) {
+        // one of its own moves has the hand
+        [gx, gy] = world(held[0], held[1]);
+        rot = held[2] ?? 0;
+      } else if (h.aim) {
         // reach out from the shoulder toward the target, stopping short of covering it
-        const sx = this.chestX + h.sign * 30;
         const vx = h.ax - sx;
         const vy = h.ay - this.chestY;
         const len = Math.hypot(vx, vy) || 1;
@@ -2066,18 +2251,32 @@ export class MelissaRig {
         gy = this.chestY + (vy / len) * reach;
         h.ang = Math.atan2(vy, vx);
       }
+      if (shape?.arm) {
+        // a hand on a real arm gets no further than the arm is long
+        const far = Math.hypot(gx - sx, gy - this.chestY);
+        if (far > shape.arm) {
+          gx = sx + ((gx - sx) / far) * shape.arm;
+          gy = this.chestY + ((gy - this.chestY) / far) * shape.arm;
+        }
+      }
       const rate = ease(h.aim || h.grip > 0 ? 16 : 11, dt);
       h.x += (gx - h.x) * rate;
       h.y += (gy - h.y) * rate;
-      h.p += (h.point - h.p) * ease(9, dt);
+      h.p += ((held ? 0 : h.point) - h.p) * ease(9, dt);
       h.g += (h.grip - h.g) * ease(14, dt);
+      h.rot += (rot - h.rot) * ease(11, dt);
       const loose = (1 - h.p) * (1 - h.g);
-      h.el.setAttribute('transform', `translate(${h.x} ${h.y + lag * loose}) rotate(${h.p > 0.02 ? h.ang / DEG : 0}) scale(${1 - 0.14 * h.g})`);
-      h.finger.setAttribute('transform', `scale(${Math.max(0.001, h.p)} 1)`);
-      h.finger.style.visibility = h.p > 0.03 ? 'visible' : 'hidden';
+      const [lx, ly] = local(h.x, h.y + lag * loose);
+      h.lx = lx;
+      h.ly = ly;
+      h.el?.setAttribute('transform', `translate(${lx} ${ly}) rotate(${h.p > 0.02 ? h.ang / DEG - turn : h.rot}) scale(${1 - 0.14 * h.g})`);
+      if (h.finger) {
+        h.finger.setAttribute('transform', `scale(${Math.max(0.001, h.p)} 1)`);
+        h.finger.style.visibility = h.p > 0.03 ? 'visible' : 'hidden';
+      }
     }
 
-    parts.face.setAttribute('transform', `translate(${c.lookX * sign(f)} ${c.lookY})`);
+    parts.face?.setAttribute('transform', `translate(${c.lookX * sign(f)} ${c.lookY})`);
     if (t > this.blinkAt + 0.13) this.blinkAt = t + 1.6 + Math.random() * 3.6;
     const blink = t > this.blinkAt ? 0.1 : 1 - 0.5 * c.squint;
     const happy = c.happy > 0.5;
@@ -2089,17 +2288,59 @@ export class MelissaRig {
       eye.setAttribute('transform', `translate(${ex} ${ey}) scale(1 ${happy ? 1 : blink}) translate(${-ex} ${-ey})`);
     }
     const talking = this.speaking || this.miming;
-    parts.smile.style.display = talking ? 'none' : '';
-    parts.open.style.display = talking ? '' : 'none';
-    if (talking) parts.open.setAttribute('ry', String(1.2 + this.lv * 8));
+    if (parts.smile) parts.smile.style.display = talking ? 'none' : '';
+    if (parts.open) {
+      parts.open.style.display = talking ? '' : 'none';
+      const [shut, wide] = shape?.mouth ?? [1.2, 8];
+      if (talking) parts.open.setAttribute('ry', String(shut + this.lv * wide));
+    }
+
+    // the avatar's own parts (a tail, a jaw, a propeller), and whatever it asks of the body in return
+    if (this.animate) {
+      const { l, r } = this.hands;
+      const own = this.doing === 'own';
+      const move = this.doing === 'move' ? this.actMove : null;
+      let pointing: Point | null = null;
+      if (this.doing === 'none' && this.pointFn && this.ptSeen) {
+        const [px, py] = local((this.ptX - this.x) / s - c.ox, (this.ptY - this.y) / s + GROUND + up + lift);
+        pointing = { x: px, y: py };
+      }
+      this.bp =
+        this.animate({
+          t,
+          dt,
+          voice: this.lv,
+          talking,
+          happy,
+          cheering: move === 'cheer',
+          waving: move === 'wave',
+          pointing,
+          moving: this.going,
+          dir: this.goDir,
+          stride: this.phase,
+          air: up + lift,
+          vy: this.vy,
+          tilt: turn,
+          look: { x: c.lookX * sign(f), y: c.lookY },
+          hands: { l: { x: l.lx, y: l.ly }, r: { x: r.lx, y: r.ly } },
+          act: own ? this.ownName : null,
+          actT: own ? this.actT : 0,
+          actP: own ? Math.min(1, this.actT / this.actDur) : 0,
+          move,
+          sink: drop,
+          heel: c.heel,
+          grip: Math.max(l.g, r.g),
+        }) ?? {};
+    }
 
     // the caption rides above her head (or her hands, when they are up there): it follows her
     // about, but not every little hop
     // (a hand that has flown off to point or pull does not count)
     const { l, r } = this.hands;
-    const top = Math.min(this.chestY - 80, l.aim ? 0 : l.y - 20, r.aim ? 0 : r.y - 20);
+    const head = shape ? shape.shoulderY - (shape.top ?? shape.shoulderY - 80) + 6 : 80;
+    const top = Math.min(this.chestY - head, l.aim || !l.el ? 0 : l.y - 20, r.aim || !r.el ? 0 : r.y - 20);
     const headX = this.x + (c.ox + this.chestX * 0.6) * s;
-    const headY = this.y + (top - GROUND + c.oy - c.air * 0.55) * s;
+    const headY = this.y + (top - GROUND + c.oy - c.air * 0.55 - lift) * s;
     this.capX += (headX - this.capX) * ease(9, dt);
     this.capY += (headY - this.capY) * ease(7, dt);
   }
@@ -2136,6 +2377,15 @@ export type RigShape = {
   mouth?: [number, number];
   /** the point a pose's spin and grow turn about */
   center?: [number, number];
+  // ---- used by MelissaRig, the roaming rig of /live
+  /** the top of its head, for the caption to sit above (default: 80 above the shoulders) */
+  top?: number;
+  /** how far a hand moves for each unit Melissa's would (1 = as far; less for short arms) */
+  handScale?: number;
+  /** drawn side-on, so it turns round to face the way it is going */
+  turns?: boolean;
+  /** on legs: the length of its foot, which is how far a heel raise lifts it */
+  foot?: number;
 };
 
 type Point = { x: number; y: number };
@@ -2170,6 +2420,15 @@ export type RigFrame = {
   act: string | null;
   actT: number;
   actP: number;
+  // ---- only from MelissaRig, the roaming rig of /live
+  /** the exercise or gesture being acted out (squat, march, wave ...) */
+  move?: string | null;
+  /** how far the body has sunk toward its feet in a crouch, for an avatar on legs to bend its knees by */
+  sink?: number;
+  /** degrees the heels are lifted */
+  heel?: number;
+  /** how firmly the hands grip something (the parallel bars, a panel being pulled), 0–1 */
+  grip?: number;
 };
 
 /** What an animator can ask of the body in return. Hands are [x, y, degrees?]. */

@@ -2,7 +2,7 @@ import { useId } from 'react';
 import { Body, Eye, clamp, finder, glance, hold, pick, play, stroll, toward, type Character, type Move } from './parts';
 import { MELISSA_LINES } from './melissa';
 
-// Melissa as a giddy little bunny in a propeller cap, with buck teeth, pink cheeks and a
+// Child: Melissa as a giddy little bunny in a propeller cap, with buck teeth, pink cheeks and a
 // rainbow lollipop as big as her head. Drawn in ink outlines like the doodle she comes from.
 // The propeller idles, whirs when she's pleased, and can lift her right off the floor; the
 // lollipop gets licked, twirled, waved about and used as a pointer.
@@ -134,7 +134,7 @@ const TWIRL: Move = { id: 'twirl', label: 'Twirl', ms: 1600, also: happily(1600)
 export const bunny: Character = {
   id: 'bunny',
   name: 'Melissa',
-  label: 'Melissa (lollipop)',
+  label: 'Child',
   shape: {
     hands: { l: [-50, 40], r: [42, 44] },
     shoulder: SHOULDER.x,
@@ -150,6 +150,8 @@ export const bunny: Character = {
     squash: 1.2,
     mouth: [2, 8],
     center: [0, 10],
+    top: -116,
+    handScale: 0.6,
   },
   Art,
 

@@ -127,8 +127,12 @@ export interface MelissaHandle {
    * `avoid` is the thing the spot is on (e.g. the whole replayed body): she stands clear of it.
    */
   pointAt(target: (() => PagePoint | null) | null, opts?: { avoid?: () => PageRect | null }): void;
-  /** act something out on the spot; resolves when done (`ms` overrides its usual length) */
-  perform(move: MelissaMove, ms?: number): Promise<void>;
+  /**
+   * Act something out on the spot; resolves when done (`ms` overrides its usual length). Besides
+   * the exercises and gestures, any of the chosen avatar's own moves (src/avatar/characters) by
+   * its id, and 'bounce'. A move this avatar does not have resolves at once.
+   */
+  perform(move: MelissaMove | (string & {}), ms?: number): Promise<void>;
   /**
    * Pull something in: she goes to `from`, grabs, and hops to `to`; `onMove` is called every
    * frame with her pulling hand's page position so the thing can follow it.

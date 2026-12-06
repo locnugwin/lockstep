@@ -1,7 +1,7 @@
 import { Body, clamp, finder, glance, hold, pick, play, stroll, toward, type Character, type Move } from './parts';
 import { MELISSA_LINES } from './melissa';
 
-// Melissa as a skull, and nothing but: no body, no hands. It hangs in the air in a cloud of
+// Skull: Melissa as a skull, and nothing but: no body, no hands. It hangs in the air in a cloud of
 // dark, turned three-quarters, one eye bulging out of its socket and the jaw hanging open.
 // The jaw swings on its hinge to talk and chatters when pleased; the eye strains and stares;
 // it glides instead of hopping, rolls right over, and looms in close. With no hands, it
@@ -65,7 +65,7 @@ const LOOM: Move = { id: 'loom', label: 'Loom', ms: 2000 };
 export const skull: Character = {
   id: 'skull',
   name: 'Melissa',
-  label: 'Melissa (skull)',
+  label: 'Skull',
   shape: {
     hands: { l: [-70, 0], r: [70, 0] },
     shoulder: 0,
@@ -76,6 +76,8 @@ export const skull: Character = {
     spring: 300,
     squash: 0.35,
     center: [2, -28],
+    top: -122,
+    turns: true,
   },
   Art,
 

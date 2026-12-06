@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { CHARACTERS, chooseCharacter, useCharacter } from '@/avatar/characters';
 import { Melissa } from '@/live/Melissa';
 import type { MelissaHandle, MelissaMove, PagePoint, PageRect } from '@/live/types';
 
@@ -7,7 +8,8 @@ import type { MelissaHandle, MelissaMove, PagePoint, PageRect } from '@/live/typ
  * zone on the left, a dark panel for the 3D view with a dot to point at, and a card to tow in.
  *
  * Everything can also be driven from the URL, so a headless screenshot can catch a state:
- *   ?do=squat            any move, or point | unpoint | tow | bars (&ms=) | hop | walk | home | goto (&to=x,y) | wait; several with commas, run in turn
+ *   ?avatar=dog          which avatar (an id from src/avatar/characters; it is remembered, as in the developer settings)
+ *   ?do=squat            any move, one of the avatar's own (gasp, wag ...), or point | unpoint | tow | bars (&ms=) | hop | walk | home | goto (&to=x,y) | wait; several with commas, run in turn
  *   ?say=Hello+there     a line to speak (&tone=worry, &mute=1)
  *   ?at=500              ms to wait before starting (default 500)
  *   ?idle=0              no idling, so poses are repeatable
@@ -34,6 +36,13 @@ const rectOf = (el: HTMLElement | null): PageRect => {
 
 export default function MelissaPlayground() {
   const [params] = useState(() => new URLSearchParams(location.search));
+  const [asked] = useState(() => {
+    const id = params.get('avatar');
+    if (id) chooseCharacter(id);
+    return id;
+  });
+  void asked;
+  const character = useCharacter();
   const melissa = useRef<MelissaHandle>(null);
   const leftRef = useRef<HTMLDivElement>(null);
   const simRef = useRef<HTMLDivElement>(null);
@@ -191,7 +200,7 @@ export default function MelissaPlayground() {
       return timed('goTo', () => m.goTo(gx, gy));
     }
     if (name === 'wait') return new Promise((resolve) => setTimeout(resolve, 1000));
-    if (MOVES.includes(name as MelissaMove)) return timed(name, () => m.perform(name as MelissaMove));
+    if (MOVES.includes(name as MelissaMove) || name === 'bounce' || character.moves.some((own) => own.id === name)) return timed(name, () => m.perform(name));
     return Promise.resolve();
   };
   const actRef = useRef(act);
@@ -233,9 +242,21 @@ export default function MelissaPlayground() {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-canvas text-ink">
       <div className="flex flex-wrap items-center gap-1.5 border-b border-panel-edge bg-panel px-3 py-2">
+        <select value={character.id} onChange={(e) => chooseCharacter(e.target.value)} className={button} aria-label="Avatar">
+          {CHARACTERS.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.label}
+            </option>
+          ))}
+        </select>
         {MOVES.map((move) => (
           <button key={move} type="button" className={button} onClick={() => void act(move)}>
             {move}
+          </button>
+        ))}
+        {character.moves.map((move) => (
+          <button key={move.id} type="button" className={on} onClick={() => void act(move.id)}>
+            {move.label}
           </button>
         ))}
         <span className="mx-1 h-5 w-px bg-panel-edge" />
