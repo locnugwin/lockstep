@@ -13,7 +13,7 @@ import { LivePoseFeed } from '@/pose/liveLift';
  * can be opened (and screenshotted) directly:
  *
  *   ?mode=live|replay            ?pros=right|left|none      ?level=above|below
- *   ?size=large|strip|tall|wide  the stage's box (the toggle animates between them)
+ *   ?size=large|strip|full|tall|thin  the stage's box (the toggle animates between them); ?shift=1 slides it aside
  *   ?view=side:left              angle | side | front, and the leg it is about
  *   ?flare=knee:left:2           part : side (left | right | mid) : level (1 orange, 2 red)
  *   ?dot=knee:left               a DOM dot kept on project(part, side)
@@ -25,12 +25,14 @@ import { LivePoseFeed } from '@/pose/liveLift';
 const PARTS: BodyPart[] = ['hip', 'knee', 'ankle', 'foot', 'socket', 'trunk'];
 const VIEWS = ['angle', 'side', 'front'] as const;
 type View = (typeof VIEWS)[number];
-type Size = 'large' | 'strip' | 'tall' | 'wide';
+type Size = 'large' | 'strip' | 'full' | 'tall' | 'thin';
+/** strip and full are what /live uses: a wide strip under the cameras, then the whole window */
 const SIZES: Record<Size, string> = {
   large: 'h-[min(78vh,760px)] w-full',
-  strip: 'h-[150px] w-full',
+  strip: 'h-[370px] w-[1150px]',
+  full: 'h-[calc(100vh-24px)] w-[calc(100vw-24px)]',
   tall: 'h-[min(78vh,760px)] w-[340px]',
-  wide: 'h-[300px] w-full',
+  thin: 'h-[150px] w-full',
 };
 const WALK_SECONDS = 19;
 const TURN_EVERY = 6.2;
@@ -60,6 +62,7 @@ export default function SimPlayground() {
   const [level, setLevel] = useState<ProstheticLevel>(q.get('level') === 'below' ? 'below-knee' : 'above-knee');
   const [size, setSize] = useState<Size>((q.get('size') as Size) in SIZES ? (q.get('size') as Size) : 'large');
   const [trails, setTrails] = useState(q.get('trails') !== '0');
+  const [shift, setShift] = useState(q.get('shift') === '1');
   const [flare, setFlare] = useState(() => {
     const [part, side, lvl] = (q.get('flare') ?? '').split(':');
     return PARTS.includes(part as BodyPart) ? { part: part as BodyPart, side: sideOf(side), level: (lvl === '1' ? 1 : 2) as 1 | 2 } : null;
@@ -161,7 +164,7 @@ export default function SimPlayground() {
         const st = s.stats();
         const fps = ((st.frames - drawn) * 1000) / (now - last);
         setReadout(
-          `t ${s.time().toFixed(2)} s ${s.playing() ? '▶' : '⏸'} · drawn ${fps.toFixed(0)}/s of ${((frames * 1000) / (now - last)).toFixed(0)} · update ${st.update.toFixed(2)} ms · draw ${st.render.toFixed(2)} ms${p ? ` · dot ${p.x.toFixed(0)}, ${p.y.toFixed(0)}` : ''}`,
+          `t ${s.time().toFixed(2)} s ${s.playing() ? '▶' : '⏸'} · cam ${s.camera().azimuth.toFixed(0)}° ${s.camera().distance.toFixed(2)} m · drawn ${fps.toFixed(0)}/s of ${((frames * 1000) / (now - last)).toFixed(0)} · update ${st.update.toFixed(2)} ms · draw ${st.render.toFixed(2)} ms${p ? ` · dot ${p.x.toFixed(0)}, ${p.y.toFixed(0)}` : ''}`,
         );
         drawn = st.frames;
         frames = 0;
@@ -179,7 +182,7 @@ export default function SimPlayground() {
 
   return (
     <div className="flex min-h-full flex-col gap-3 p-4">
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+      <div className={`relative z-10 flex flex-wrap items-center gap-x-5 gap-y-2 ${size === 'full' && q.get('ui') !== '1' ? 'hidden' : ''}`}>
         <div className={group}>
           <span className={label}>Mode</span>
           {(['live', 'replay'] as const).map((m) => (
@@ -244,8 +247,14 @@ export default function SimPlayground() {
             trails
           </button>
         </div>
+        <div className={group}>
+          <span className={label}>Box</span>
+          <button className={btn(shift)} onClick={() => setShift((v) => !v)}>
+            slide aside
+          </button>
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+      <div className={`relative z-10 flex flex-wrap items-center gap-x-5 gap-y-2 ${size === 'full' && q.get('ui') !== '1' ? 'hidden' : ''}`}>
         <div className={group}>
           <span className={label}>Flare</span>
           <button className={btn(!flare)} onClick={() => setFlare(null)}>
@@ -289,9 +298,15 @@ export default function SimPlayground() {
         <span className="font-mono text-[11px] text-ink-soft tabular-nums">{readout}</span>
       </div>
 
-      {/* the stage's box: changing size animates, as the page does when the cameras fold away */}
-      <div ref={stage} className={`mx-auto max-w-full transition-[width,height] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${SIZES[size]}`}>
-        <SimStage ref={sim} mode={mode} feed={feed} recording={recording} prosthetic={pros} level={level} trails={trails} />
+      {/* the stage's box: changing size animates, as the page does when the cameras fold away; "slide aside" moves it
+          without resizing it (an ancestor's transform), which project() must follow too */}
+      <div className={`transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${shift ? 'translate-x-40 translate-y-10' : ''}`}>
+        <div
+          ref={stage}
+          className={`mx-auto max-w-full transition-[width,height] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${SIZES[size]} ${size === 'full' ? 'fixed top-3 left-3 z-0' : ''}`}
+        >
+          <SimStage ref={sim} mode={mode} feed={feed} recording={recording} prosthetic={pros} level={level} trails={trails} />
+        </div>
       </div>
 
       {/* where project() says the part is: should sit on the joint */}

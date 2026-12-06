@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useState, type Ref } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { BodyRig, LASER, loadBodyMesh, type BodyMesh, type ProstheticLevel } from '@/components/bodyRig';
+import { BodyRig, loadBodyMesh, type BodyMesh, type BodyPalette, type ProstheticLevel } from '@/components/bodyRig';
 import { gaitMetrics } from '@/pose/gaitMetrics';
 import { LEG, LM, type Recording, type Side } from '@/pose/landmarks';
 import { LiveLift, type LivePoseFeed } from '@/pose/liveLift';
@@ -18,6 +18,10 @@ import type { BodyPart, DebriefSide, PagePoint, SimFlare, SimHandle } from './ty
  * put) and the camera follows it, so the grid streams past; live there is no position in the
  * room, so the grid is scrolled by the planted foot's motion instead.
  *
+ * The camera follows where the walker is, never which way they face: it looks from a fixed
+ * direction until the user orbits it or the page asks for a view (setView), and the walker
+ * turns round in front of it.
+ *
  * Drawn on demand: nothing is rendered while a paused replay, or a live view with no new
  * pose, sits idle.
  */
@@ -29,6 +33,10 @@ export interface SimStageHandle extends SimHandle {
   playing(): boolean;
   /** smoothed cost of a frame: our update, and the draw calls (ms, CPU side), and frames drawn so far */
   stats(): { update: number; render: number; frames: number; };
+  /** where the camera is: degrees round the walker (in the room, 0 = from +x), degrees from overhead, metres away */
+  camera(): { azimuth: number; polar: number; distance: number; };
+  /** live: the velocity the floor is scrolling at (m/s along the room's x and z) */
+  ground(): { x: number; y: number; };
 }
 
 interface Props {
@@ -45,7 +53,43 @@ interface Props {
   trails?: boolean;
 }
 
-const BG = '#030806';
+/**
+ * The stage's colours: the app's Nord palette (src/index.css) after dark. The body glows by
+ * adding light, so the stage stays dark: polar night, with the floor in the frost blues.
+ */
+interface Look {
+  /** backdrop: top and bottom of the gradient, and a soft light behind the walker */
+  top: string;
+  bottom: string;
+  glow: string;
+  glowAlpha: number;
+  /** floor: fine and major grid lines, lit tiles and the pool of light, footprints */
+  cell: string;
+  cellAlpha: number;
+  section: string;
+  sectionAlpha: number;
+  sectionWidth: number;
+  tileAlpha: number;
+  poolAlpha: number;
+  print: string;
+  body: BodyPalette;
+}
+const LOOK: Look = {
+  top: '#2e3440',
+  bottom: '#242933',
+  glow: '#5e81ac',
+  glowAlpha: 0.13,
+  cell: '#5e81ac',
+  cellAlpha: 0.3,
+  section: '#88c0d0',
+  sectionAlpha: 0.55,
+  sectionWidth: 1.5,
+  tileAlpha: 0.05,
+  poolAlpha: 0.1,
+  print: '#88c0d0',
+  // frost and aurora green legs (still told apart at a glance), pale hardware; a little stronger than on black
+  body: { left: '#88c0d0', right: '#a3be8c', torso: '#8fbcbb', hardware: '#eceff4', strength: 1.15 },
+};
 const D2R = Math.PI / 180;
 /** half the vertical field of view (the 40° the replay has always had)... */
 const TAN_V = Math.tan(20 * D2R);
@@ -54,7 +98,10 @@ const TAN_H_MAX = Math.tan(42 * D2R);
 /** what the camera looks at, and half of what must fit top to bottom (m) */
 const LOOK_Y = 0.56;
 const BODY_HALF_H = 0.66;
-/** camera framings, relative to the way the walker faces (azimuth toward their right) */
+/**
+ * Camera framings, relative to the way the walker faces when setView is called (azimuth toward
+ * their right). The camera then stays where it was put: the walker turns in front of it.
+ */
 const VIEWS = {
   angle: { azimuth: 0.9, polar: 1.36, halfWidth: 0.46 },
   side: { azimuth: Math.PI / 2 - 0.1, polar: 1.48, halfWidth: 0.56 },
@@ -67,8 +114,6 @@ const BLEND_S = 0.3;
 /** the camera follows the walker's steady pace exactly (learned over the first), and closes any gap over the second (s) */
 const PACE_S = 0.4;
 const FOLLOW_S = 0.3;
-/** how fast the camera swings round when the walker turns back (1/s) */
-const SWING_W = 4.2;
 /** the floor pattern repeats every this many metres, so its scroll can wrap and run forever */
 const FLOOR_PERIOD = 8;
 const PRINTS = 8;
@@ -213,7 +258,7 @@ class PlaybackClock {
 }
 
 // ---------------------------------------------------------------------------
-// The floor: the laser grid, drawn by one shader so it can scroll, fade round the walker at
+// The floor: a grid, drawn by one shader so it can scroll, fade round the walker at
 // any aspect ratio, and show where feet have landed
 // ---------------------------------------------------------------------------
 const FLOOR_VERT = /* glsl */ `
@@ -231,6 +276,8 @@ uniform float uTime;
 uniform vec3 uCell;
 uniform vec3 uSection;
 uniform vec3 uPrint;
+uniform vec4 uAlpha;    // fine lines, major lines, lit tiles, pool of light
+uniform float uWidth;   // major lines (px)
 uniform vec4 uPrints[${PRINTS}];    // xy: where a foot landed (world xz), z: when, w: 0 = unused
 uniform vec2 uPrintDir[${PRINTS}];  // the way that foot pointed
 varying vec2 vWorld;
@@ -252,20 +299,19 @@ void main() {
   float d = distance(vWorld, uCenter);
   float fade = pow(1.0 - min(d / uFade, 1.0), 1.5);
 
-  float cell = gridLines(c, 0.1, 1.0);
-  float section = gridLines(c, 0.5, 2.0);
-  vec3 lineColor = mix(uCell, uSection, min(1.0, 2.0 * section));
-  float lines = min(1.0, cell + section);
-  lines = mix(0.75 * lines, lines, section) * fade;
+  float section = gridLines(c, 0.5, uWidth);
+  float cell = gridLines(c, 0.1, 1.0) * (1.0 - section);
+  float fine = cell * uAlpha.x * fade;
+  float major = section * uAlpha.y * fade;
 
   // a few tiles faintly lit, so the eye has something to follow as the floor streams past
   vec2 tile = c / 0.5;
   vec2 inTile = abs(fract(tile) - 0.5);
   float lit = step(0.87, hash(mod(floor(tile), ${(FLOOR_PERIOD / 0.5).toFixed(1)})));
-  float tiles = lit * 0.06 * (1.0 - smoothstep(0.42, 0.5, max(inTile.x, inTile.y))) * fade;
+  float tiles = lit * uAlpha.z * (1.0 - smoothstep(0.42, 0.5, max(inTile.x, inTile.y))) * fade;
 
   // a soft pool of light under the walker
-  float pool = exp(-d * d * 1.3) * 0.07;
+  float pool = exp(-d * d * 1.1) * uAlpha.w;
 
   // where feet landed: a ripple spreading out, and the sole's print fading behind
   float prints = 0.0;
@@ -283,12 +329,57 @@ void main() {
   }
   prints *= min(1.0, fade * 3.0);
 
-  float a = clamp(lines + tiles + pool + prints, 0.0, 1.0);
-  vec3 rgb = (lineColor * lines + uSection * (tiles + pool) + uPrint * prints) / max(a, 1e-4);
+  float a = clamp(fine + major + tiles + pool + prints, 0.0, 1.0);
+  vec3 rgb = (uCell * fine + uSection * (major + tiles + pool) + uPrint * prints) / max(a, 1e-4);
   gl_FragColor = vec4(rgb, a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
+
+/** the backdrop: a soft vertical gradient with a light behind the walker, drawn behind everything */
+const BACKDROP_VERT = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = vec4(position.xy, 1.0, 1.0);
+}`;
+const BACKDROP_FRAG = /* glsl */ `
+uniform vec3 uTop;
+uniform vec3 uBottom;
+uniform vec3 uGlow;
+uniform float uGlowAlpha;
+uniform float uAspect;
+varying vec2 vUv;
+void main() {
+  vec3 c = mix(uBottom, uTop, smoothstep(0.0, 1.0, vUv.y));
+  // the light stays roundish however wide the stage is
+  vec2 q = (vUv - vec2(0.5, 0.56)) * vec2(min(uAspect, 2.4), 1.0);
+  c += uGlow * uGlowAlpha * exp(-dot(q, q) * 2.6);
+  // a breath of noise, so the dark gradient does not band
+  c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
+  gl_FragColor = vec4(c, 1.0);
+  #include <colorspace_fragment>
+}`;
+
+function makeBackdrop(look: Look) {
+  const material = new THREE.ShaderMaterial({
+    vertexShader: BACKDROP_VERT,
+    fragmentShader: BACKDROP_FRAG,
+    uniforms: {
+      uTop: { value: new THREE.Color(look.top) },
+      uBottom: { value: new THREE.Color(look.bottom) },
+      uGlow: { value: new THREE.Color(look.glow) },
+      uGlowAlpha: { value: look.glowAlpha },
+      uAspect: { value: 1 },
+    },
+    depthTest: false,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -10;
+  return mesh;
+}
 
 class Floor {
   readonly mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
@@ -300,7 +391,7 @@ class Floor {
   /** when the last foot landed (floor clock, s) */
   lastPrint = -10;
 
-  constructor() {
+  constructor(look: Look) {
     this.prints = Array.from({ length: PRINTS }, () => new THREE.Vector4(0, 0, 0, 0));
     this.dirs = Array.from({ length: PRINTS }, () => new THREE.Vector2(1, 0));
     const material = new THREE.ShaderMaterial({
@@ -311,9 +402,11 @@ class Floor {
         uCenter: { value: new THREE.Vector2() },
         uFade: { value: 9 },
         uTime: { value: 0 },
-        uCell: { value: new THREE.Color('#166534') },
-        uSection: { value: new THREE.Color('#4ade80') },
-        uPrint: { value: new THREE.Color('#86f7b4') },
+        uCell: { value: new THREE.Color(look.cell) },
+        uSection: { value: new THREE.Color(look.section) },
+        uPrint: { value: new THREE.Color(look.print) },
+        uAlpha: { value: new THREE.Vector4(look.cellAlpha, look.sectionAlpha, look.tileAlpha, look.poolAlpha) },
+        uWidth: { value: look.sectionWidth },
         uPrints: { value: this.prints },
         uPrintDir: { value: this.dirs },
       },
@@ -347,34 +440,13 @@ class Floor {
   }
 
   /**
-   * The scene cut to another moment: the walker was at (ox, oz) and is now at (nx, nz), turned by
-   * `turn`. Carry the ground along so the grid under them does not jump (it looks the same
-   * after any quarter turn), and the prints with it.
+   * The scene cut to another moment: the walker was at (ox, oz) and is now at (nx, nz). Carry the
+   * ground along so the grid under them does not jump; the prints go with it, unless the walker
+   * now faces another way (they would be footprints nobody left).
    */
-  rejoin(ox: number, oz: number, nx: number, nz: number, turn: number) {
-    const s = this.scroll;
-    // the pattern point under the old spot, turned by the nearest quarter turn, goes under the new one
-    let ux = ox - s.x;
-    let uz = oz - s.y;
-    for (let i = ((Math.round(turn / (Math.PI / 2)) % 4) + 4) % 4; i > 0; i--) {
-      const x = ux;
-      ux = -uz;
-      uz = x;
-    }
-    s.set(0, 0);
-    this.slide(nx - ux, nz - uz);
-    const cos = Math.cos(turn);
-    const sin = Math.sin(turn);
-    for (let i = 0; i < PRINTS; i++) {
-      // (slide carried the prints along with the scroll: put them where they belong outright)
-      const p = this.prints[i];
-      const dx = p.x - (nx - ux) - ox;
-      const dz = p.y - (nz - uz) - oz;
-      p.x = nx + dx * cos - dz * sin;
-      p.y = nz + dx * sin + dz * cos;
-      const d = this.dirs[i];
-      d.set(d.x * cos - d.y * sin, d.x * sin + d.y * cos);
-    }
+  rejoin(ox: number, oz: number, nx: number, nz: number, turned: boolean) {
+    this.slide(nx - ox, nz - oz);
+    if (turned) for (let i = 0; i < PRINTS; i++) this.prints[i].w = 0;
   }
 
   /** a foot landed at (x, z), pointing along (dx, dz) */
@@ -420,15 +492,16 @@ const scratch = vec();
 
 class Sim {
   readonly root = new THREE.Group();
-  readonly fog = new THREE.Fog(BG, 4, 11);
+  readonly fog: THREE.Fog;
   readonly handle: SimStageHandle;
   /** told when the live body appears / disappears, and when the user takes hold of the view */
   private onSeen: ((seen: boolean) => void) | null = null;
   private onGrab: (() => void) | null = null;
 
   private readonly clock = new PlaybackClock();
-  private readonly floor = new Floor();
-  private readonly trails = [makeTrail(LASER.left), makeTrail(LASER.right)];
+  private readonly floor: Floor;
+  private readonly backdrop: ReturnType<typeof makeBackdrop>;
+  private readonly trails: THREE.Line[];
   private showTrails = true;
   private rig: BodyRig | null = null;
   private flare: SimFlare | null = null;
@@ -465,10 +538,17 @@ class Sim {
   /** the walker's steady pace (m/s), and where the hips were last frame */
   private readonly pace = new THREE.Vector2();
   private readonly hipWas = new THREE.Vector2();
-  /** the way the walker faces: where it is heading, and the camera's eased copy */
-  private headingGoal = 0;
-  private heading = 0;
-  private headingV = 0;
+  /**
+   * The way the walker faces now (radians about y, 0 = +x), and whether their left is on the
+   * left of it (-1: a mirrored skeleton). Only used to aim a view when setView asks for one and
+   * to carry a pose across a cut: it never turns the camera.
+   */
+  private bodyHeading = 0;
+  private leftSign = 1;
+  /** live: the way the toes point, lightly smoothed */
+  private readonly toes = new THREE.Vector2(1, 0);
+  /** a view asked for with setView, aimed once this frame's pose is known (1 glide, 2 jump) */
+  private viewPending = 0;
 
   /** live: which foot is planted, where each foot was last pose, the floor's speed */
   private stance: Side = 'left';
@@ -477,8 +557,6 @@ class Sim {
   private readonly ground = new THREE.Vector2();
   private poseT = 0;
   private poseWall = 0;
-  /** live: smoothed toe-ahead-of-heel direction, for which way they face */
-  private facing = 1;
 
   private view: View = 'angle';
   private viewSide: DebriefSide | null = null;
@@ -489,20 +567,23 @@ class Sim {
 
   private readonly t0 = performance.now();
   private readonly viewProjection = new THREE.Matrix4();
-  /** the canvas on the page (client px), cached between resizes and scrolls */
+  /** the stage on the page (client px): read again whenever project() is asked */
   private readonly rect = { left: 0, top: 0, width: 1, height: 1 };
-  private rectAt = 0;
-  /** CSS transitions / animations running on something that contains the stage: it may be moving */
-  private moving = 0;
   private readonly points: PagePoint[] = Array.from({ length: 8 }, () => ({ x: 0, y: 0 }));
   private pointAt = 0;
   private readonly perf = { update: 0, render: 0, frames: 0 };
+  private readonly cameraOut = { azimuth: 0, polar: 0, distance: 0 };
   /** the last frame asked for another (so frames are coming back to back) */
   private continuous = false;
   private readonly slow = { ms: 16, run: 0, told: false };
 
   constructor() {
-    this.root.add(this.floor.mesh, ...this.trails);
+    const look = LOOK;
+    this.fog = new THREE.Fog(look.bottom, 4, 11);
+    this.floor = new Floor(look);
+    this.backdrop = makeBackdrop(look);
+    this.trails = [makeTrail(look.body.left), makeTrail(look.body.right)];
+    this.root.add(this.backdrop, this.floor.mesh, ...this.trails);
     this.handle = {
       play: (range, speed) => this.play(range ?? null, speed),
       pause: (at) => this.pause(at),
@@ -520,6 +601,14 @@ class Sim {
       time: () => this.clock.t,
       playing: () => this.mode === 'replay' && this.clock.playing,
       stats: () => this.perf,
+      camera: () => {
+        const c = this.controls;
+        this.cameraOut.azimuth = c ? c.azimuthNow / D2R : 0;
+        this.cameraOut.polar = c ? c.polarNow / D2R : 0;
+        this.cameraOut.distance = c ? c.distance : 0;
+        return this.cameraOut;
+      },
+      ground: () => this.ground,
     };
   }
 
@@ -535,24 +624,6 @@ class Sim {
     this.controls = controls;
     this.setView(this.view, this.viewSide, false);
 
-    // where the canvas is on the page, for project(): measured on resize / scroll, and every
-    // frame while something around it is animating
-    const measure = () => this.measure();
-    const started = (e: Event) => {
-      if (e.target instanceof Node && e.target.contains(el)) this.moving++;
-    };
-    const ended = (e: Event) => {
-      if (e.target instanceof Node && e.target.contains(el)) {
-        this.moving = Math.max(0, this.moving - 1);
-        this.measure();
-      }
-    };
-    window.addEventListener('resize', measure);
-    window.addEventListener('scroll', measure, { capture: true, passive: true });
-    const starts = ['transitionrun', 'animationstart'] as const;
-    const ends = ['transitionend', 'transitioncancel', 'animationend', 'animationcancel'] as const;
-    for (const n of starts) document.addEventListener(n, started);
-    for (const n of ends) document.addEventListener(n, ended);
     this.measure();
     invalidate();
     return () => {
@@ -561,11 +632,6 @@ class Sim {
       this.camera = null;
       this.el = null;
       this.invalidate = () => {};
-      this.moving = 0;
-      window.removeEventListener('resize', measure);
-      window.removeEventListener('scroll', measure, { capture: true });
-      for (const n of starts) document.removeEventListener(n, started);
-      for (const n of ends) document.removeEventListener(n, ended);
     };
   }
 
@@ -575,7 +641,7 @@ class Sim {
       this.rig.dispose();
     }
     this.prosthetic = prosthetic;
-    this.rig = new BodyRig(mesh, 'laser', { ghost: false, opacity: 0.95, prosthetic, level });
+    this.rig = new BodyRig(mesh, 'laser', { ghost: false, opacity: 0.95, prosthetic, level, palette: LOOK.body });
     this.rig.reducedMotion = this.reducedMotion;
     this.rig.setVisible(false);
     this.root.add(this.rig.group);
@@ -653,6 +719,8 @@ class Sim {
   dispose() {
     this.rig?.dispose();
     this.floor.dispose();
+    this.backdrop.geometry.dispose();
+    this.backdrop.material.dispose();
     for (const t of this.trails) {
       t.geometry.dispose();
       (t.material as THREE.Material).dispose();
@@ -686,19 +754,32 @@ class Sim {
     this.rig?.setFlare(f ? f.part : null, f?.side ?? null, f?.level ?? 0);
   }
 
+  /**
+   * Frame the body: aimed in the next frame, when the pose that goes with any play() / pause()
+   * made in the same breath is known. The camera is placed in the room, from the way the walker
+   * faces at that moment (so `side` is the named leg's side), and then left there.
+   */
   private setView(view: View, side: DebriefSide | null, glide: boolean) {
     this.view = view;
     this.viewSide = side;
+    if (glide && this.controls?.grabbed) return; // the user is holding the scene: theirs
+    this.viewPending = glide ? 1 : 2;
+    this.invalidate();
+  }
+
+  private aimView() {
     const c = this.controls;
+    const glide = this.viewPending === 1;
     if (!c) return;
+    this.viewPending = 0;
     if (glide && c.grabbed) return;
-    const v = VIEWS[view];
+    const v = VIEWS[this.view];
     // toward the leg in question: the walker's right is at +azimuth (unless the skeleton is mirrored)
-    const leftSign = this.mode === 'replay' && this.walk ? this.walk.leftSign : 1;
-    const toward = (side ?? this.prosthetic ?? 'right') === 'left' ? -leftSign : leftSign;
+    const toward = (this.viewSide ?? this.prosthetic ?? 'right') === 'left' ? -this.leftSign : this.leftSign;
+    const azimuth = this.bodyHeading + v.azimuth * toward;
     this.frameBody(glide);
-    if (glide) c.glideTo(v.azimuth * toward, v.polar, LOOK_Y);
-    else c.jumpTo(v.azimuth * toward, v.polar, LOOK_Y);
+    if (glide) c.glideTo(azimuth, v.polar, LOOK_Y);
+    else c.jumpTo(azimuth, v.polar, LOOK_Y);
   }
 
   /** field of view and camera distance for the stage's shape, so the legs fill it without clipping */
@@ -710,24 +791,42 @@ class Sim {
     cam.fov = (2 * Math.atan(tanV)) / D2R;
     cam.aspect = aspect;
     cam.updateProjectionMatrix();
+    this.backdrop.material.uniforms.uAspect.value = aspect;
     this.fit = 1.04 * Math.max(BODY_HALF_H / tanV, VIEWS[this.view].halfWidth / (tanV * aspect));
     this.controls?.setFrame(this.height, this.fit, keepDistance);
   }
 
   private measure() {
-    const el = this.el;
+    // the canvas' box rather than the canvas: the box is where this frame will be painted, while
+    // the canvas itself is only resized to it later in the frame
+    const el = this.el?.parentElement ?? this.el;
     if (!el) return;
     const r = el.getBoundingClientRect();
     this.rect.left = r.left;
     this.rect.top = r.top;
     this.rect.width = r.width;
     this.rect.height = r.height;
-    this.rectAt = performance.now();
+    // Seen mid-frame while the box is being resized (project() is asked before the canvas is):
+    // frame the body for the new shape now, as the draw later this frame will, so the point
+    // returned is where the part is about to be painted, not where it was
+    if (r.width >= 1 && r.height >= 1 && (Math.abs(r.width - this.width) > 0.5 || Math.abs(r.height - this.height) > 0.5)) {
+      this.width = r.width;
+      this.height = r.height;
+      this.frameBody(false);
+      this.controls?.update(0);
+      this.snapshotCamera();
+    }
+  }
+
+  /** remember the camera as it is, for project() */
+  private snapshotCamera() {
+    const cam = this.camera;
+    if (cam) this.viewProjection.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse.copy(cam.matrixWorld).invert());
   }
 
   /**
-   * Where a body part is on the page right now. Called every frame by the avatar, so nothing is
-   * allocated: the point returned is one of a few that are reused (read it, don't keep it).
+   * Where a body part is on the page right now. Called every frame by the avatar, so it is kept
+   * cheap: the point returned is one of a few that are reused (read it, don't keep it).
    * A part outside the stage is reported at the stage's edge.
    */
   private project(part: BodyPart, side: DebriefSide | null): PagePoint | null {
@@ -737,7 +836,9 @@ class Sim {
     const e = this.viewProjection.elements;
     if (e[3] * scratch.x + e[7] * scratch.y + e[11] * scratch.z + e[15] <= 0) return null; // behind the camera
     scratch.applyMatrix4(this.viewProjection);
-    if (this.moving > 0 && performance.now() - this.rectAt > 12) this.measure();
+    // the stage can be moved by layout or a transform we never hear about (a sibling folding
+    // away, an ancestor animating), so look every time: one rectangle read, cheap while layout is clean
+    this.measure();
     const r = this.rect;
     const out = this.points[(this.pointAt = (this.pointAt + 1) & 7)];
     out.x = r.left + Math.min(1, Math.max(0, scratch.x * 0.5 + 0.5)) * r.width;
@@ -770,21 +871,13 @@ class Sim {
     this.hipWas.set(this.hipX, this.hipZ);
     if (Math.abs(this.hipX - this.anchor.x) + Math.abs(this.hipZ - this.anchor.y) > 1e-3 || this.pace.lengthSq() > 1e-6) more = true;
 
-    // ...and swings round with them when they turn back (critically damped)
-    {
-      const e = Math.exp(-SWING_W * dt);
-      const d = this.heading - this.headingGoal;
-      const j = (this.headingV + SWING_W * d) * dt;
-      this.heading = this.headingGoal + (d + j) * e;
-      this.headingV = (this.headingV - SWING_W * j) * e;
-      if (Math.abs(d) > 1e-3 || Math.abs(this.headingV) > 1e-3) more = true;
-    }
-
+    // The camera follows where the walker is, never which way they face: its direction is only
+    // ever changed by the user, or by setView (aimed here, once, and then held).
+    if (this.viewPending) this.aimView();
     const c = this.controls;
     let distance = this.fit;
     if (c) {
       c.anchor.set(this.anchor.x, 0, this.anchor.y);
-      c.heading = this.heading;
       if (c.update(dt)) more = true;
       distance = c.distance;
     }
@@ -798,8 +891,7 @@ class Sim {
       if (rig.tick(dt)) more = true;
       this.drawTrails(replay && rig.drawn);
     }
-    const cam = this.camera;
-    if (cam) this.viewProjection.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse.copy(cam.matrixWorld).invert());
+    this.snapshotCamera();
 
     this.continuous = more;
     if (more) this.invalidate();
@@ -820,6 +912,7 @@ class Sim {
       const heading = headingAt(w, c.t);
       if (cut) {
         this.rejoin(hx, hz, heading);
+        this.leftSign = w.leftSign;
         this.trailFrom = c.t;
         // the pace they keep from here on (over the next half second of the walk), so the camera is in step at once
         const ahead = Math.min(w.duration, c.t + 0.5);
@@ -829,7 +922,8 @@ class Sim {
           this.pace.set(((f[LM.L_HIP].x + f[LM.R_HIP].x) / 2 - hx) * k, ((f[LM.L_HIP].z + f[LM.R_HIP].z) / 2 - hz) * k);
         } else this.pace.set(0, 0);
       } else {
-        this.headingGoal = heading;
+        this.bodyHeading = heading;
+        this.leftSign = w.leftSign;
         // feet that landed since the last frame leave a print
         if (c.playing)
           for (let i = 0; i < w.strikes.length && w.strikes[i].t <= c.t; i++)
@@ -872,15 +966,16 @@ class Sim {
       const hx = (p[LM.L_HIP].x + p[LM.R_HIP].x) / 2;
       const hz = (p[LM.L_HIP].z + p[LM.R_HIP].z) / 2;
 
-      // which way they face: with two cameras the body is in the room's frame and turns round
-      const toes = p[LM.L_TOE].x + p[LM.R_TOE].x - p[LM.L_HEEL].x - p[LM.R_HEEL].x;
-      this.facing += (Math.sign(toes) * Math.min(1, Math.abs(toes) / 0.1) - this.facing) * 0.12;
-      const liveHeading = this.facing < -0.4 ? Math.PI : this.facing > 0.4 ? 0 : Math.abs(wrapPi(this.headingGoal)) > Math.PI / 2 ? Math.PI : 0;
+      // which way they face (the way the toes point): the body turns in front of a camera that stays put
+      this.toes.x += (p[LM.L_TOE].x + p[LM.R_TOE].x - p[LM.L_HEEL].x - p[LM.R_HEEL].x - this.toes.x) * 0.25;
+      this.toes.y += (p[LM.L_TOE].z + p[LM.R_TOE].z - p[LM.L_HEEL].z - p[LM.R_HEEL].z - this.toes.y) * 0.25;
+      const liveHeading = this.toes.lengthSq() > 4e-4 ? Math.atan2(this.toes.y, this.toes.x) : this.bodyHeading;
       if (this.cut) {
         this.rejoin(hx, hz, liveHeading);
         this.haveFeet = false;
         this.ground.set(0, 0);
-      } else this.headingGoal += wrapPi(liveHeading - this.headingGoal);
+      } else this.bodyHeading = liveHeading;
+      this.leftSign = (p[LM.L_HIP].x - p[LM.R_HIP].x) * Math.sin(liveHeading) - (p[LM.L_HIP].z - p[LM.R_HIP].z) * Math.cos(liveHeading) >= 0 ? 1 : -1;
       this.cut = false;
       this.hipX = hx;
       this.hipZ = hz;
@@ -921,13 +1016,15 @@ class Sim {
     if (this.haveFeet) {
       let vx = (fx - was[this.stance].x) / dtPose;
       let vz = (fz - was[this.stance].y) / dtPose;
-      // mostly along the way they walk: sideways foot motion is sway and noise
-      const cos = Math.cos(this.headingGoal);
-      const sin = Math.sin(this.headingGoal);
-      const along = vx * cos + vz * sin;
-      const across = (-vx * sin + vz * cos) * 0.4;
-      vx = along * cos - across * sin;
-      vz = along * sin + across * cos;
+      // across the body (along the line of the hips) a foot's motion is mostly sway and noise: keep less of it
+      const ux = p[LM.L_HIP].x - p[LM.R_HIP].x;
+      const uz = p[LM.L_HIP].z - p[LM.R_HIP].z;
+      const ul = ux * ux + uz * uz;
+      if (ul > 1e-6) {
+        const across = ((vx * ux + vz * uz) / ul) * 0.6;
+        vx -= ux * across;
+        vz -= uz * across;
+      }
       const v = Math.hypot(vx, vz);
       if (v > GROUND_MAX) {
         vx *= GROUND_MAX / v;
@@ -950,22 +1047,20 @@ class Sim {
 
   /**
    * The scene cuts to another pose (the loop restarted, a seek, live ↔ replay): the walker is
-   * suddenly elsewhere, maybe facing another way. Move the camera's anchor, the ground and the
-   * camera's heading by the same step, so on screen they stay where they were and only the pose
-   * changes, and that eases over a moment.
+   * suddenly elsewhere, maybe facing another way. The camera's floor point and the ground move
+   * by the same step, so on screen the walker stays where they were; the camera does not turn,
+   * so if they now face another way they are simply seen facing it, and the pose eases from the
+   * old one (turned to match) over a moment.
    */
   private rejoin(hx: number, hz: number, heading: number) {
-    const turn = heading - this.headingGoal;
+    const turn = wrapPi(heading - this.bodyHeading);
     const cos = Math.cos(turn);
     const sin = Math.sin(turn);
-    const ax = this.anchor.x - this.hipX;
-    const az = this.anchor.y - this.hipZ;
-    this.anchor.set(hx + ax * cos - az * sin, hz + ax * sin + az * cos);
-    this.floor.rejoin(this.hipX, this.hipZ, hx, hz, turn);
+    this.anchor.set(hx + this.anchor.x - this.hipX, hz + this.anchor.y - this.hipZ);
+    this.floor.rejoin(this.hipX, this.hipZ, hx, hz, Math.abs(turn) > 0.6);
     this.pace.set(this.pace.x * cos - this.pace.y * sin, this.pace.x * sin + this.pace.y * cos);
     this.hipWas.set(hx, hz);
-    this.heading += turn;
-    this.headingGoal = heading;
+    this.bodyHeading = heading;
     if (this.hasPose && this.rig?.drawn) {
       // ease from the pose on screen, carried over relative to the hips
       for (let i = 0; i < this.from.length; i++) {
@@ -1070,27 +1165,28 @@ export default function SimStage({ ref, mode, feed, recording, prosthetic, level
 
   return (
     <div className={className ?? 'relative h-full w-full'}>
-      <div className="relative h-full w-full overflow-hidden rounded-[inherit] bg-[#030806]" style={className ? undefined : { borderRadius: 16 }}>
+      <div className="relative h-full w-full overflow-hidden overscroll-none rounded-[inherit]" style={{ background: LOOK.bottom, ...(className ? null : { borderRadius: 24 }) }}>
         <Canvas
           frameloop="demand"
+          flat
           dpr={[1, 1.5]}
           camera={{ fov: 40, near: 0.05, far: 80, position: [1.4, 0.9, 1.85] }}
           gl={{ antialias: true, alpha: false, powerPreference: 'high-performance' }}
         >
-          <color attach="background" args={[BG]} />
+          <color attach="background" args={[LOOK.bottom]} />
           <primitive object={sim.fog} attach="fog" />
           <Stage sim={sim} />
         </Canvas>
         <div
-          className={`pointer-events-none absolute right-3 bottom-2.5 rounded-full bg-white/10 px-3 py-1 text-[11px] whitespace-nowrap text-white/60 transition-opacity duration-700 ${hint && mesh ? 'opacity-100' : 'opacity-0'}`}
+          className={`pointer-events-none absolute right-4 bottom-3.5 rounded-full bg-canvas/10 px-3.5 py-1.5 text-xs font-medium whitespace-nowrap text-canvas/80 backdrop-blur-md transition-opacity duration-700 ${hint && mesh ? 'opacity-100' : 'opacity-0'}`}
           aria-hidden
         >
           Drag to look around
         </div>
         {mesh && !replay && !seen && (
-          <div className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-white/35">Waiting for you to step into view…</div>
+          <div className="pointer-events-none absolute inset-0 grid place-items-center text-sm text-canvas/50">Waiting for you to step into view…</div>
         )}
-        {!mesh && !meshError && <div className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-white/35">Loading body model…</div>}
+        {!mesh && !meshError && <div className="pointer-events-none absolute inset-0 grid place-items-center text-sm text-canvas/50">Loading body model…</div>}
         {meshError && <div className="absolute bottom-3 left-3 text-xs text-red-400">Body model failed to load: {meshError}</div>}
       </div>
     </div>

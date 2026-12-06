@@ -47,13 +47,24 @@ export const LASER = { left: '#1fff66', right: '#a6ff1f' } as const
 /** a leg being talked about (e.g. in the debrief) */
 export const HIGHLIGHT = '#ff7a2e'
 /** a sore spot (setFlare): level 1 orange, level 2 red */
-export const FLARE = { 1: '#ff8420', 2: '#ff2f2a' } as const
+export const FLARE = { 1: '#ff6a0d', 2: '#ff1f2b' } as const
 /** seconds a flare takes to come up or die down */
 const FLARE_FADE_S = 0.3
 /** the flare breathes at this rate (Hz) */
 const FLARE_HZ = 1.2
 /** colour of the prosthesis' rigid parts */
 const HARDWARE_COLOR = '#d4fff0'
+
+/** the body's colours; anything left out keeps the laser greens (so the lab's views never change) */
+export interface BodyPalette {
+  left: string
+  right: string
+  torso: string
+  /** the prosthesis' rigid parts */
+  hardware: string
+  /** how strongly the lines and the faint surface glow (1 = as in the lab): a lighter stage wants more */
+  strength: number
+}
 const TORSO_COLOR = '#3dd68c'
 const SIDES = ['left', 'right'] as const
 
@@ -250,7 +261,7 @@ class RigidPart {
   readonly lines: number[]
 
   /** rings in rest space (along `axis`, `side` giving the seam direction), moved by `bone` */
-  constructor(rings: Ring[], axis: THREE.Vector3, bone: number, style: BodyStyle, material: THREE.Material) {
+  constructor(rings: Ring[], axis: THREE.Vector3, bone: number, style: BodyStyle, material: THREE.Material, color: string) {
     this.bone = bone
     const N = style === 'laser' ? 14 : 8
     const R = rings.length
@@ -277,7 +288,7 @@ class RigidPart {
         if (style === 'poly' && i < R - 1) lines.push(b, a + N)
       }
     this.lines = lines
-    const base = new THREE.Color(HARDWARE_COLOR)
+    const base = new THREE.Color(color)
     const colors = new Float32Array(R * N * 3)
     for (let i = 0; i < R * N; i++) colors.set([base.r, base.g, base.b], i * 3)
     this.color = new THREE.BufferAttribute(colors, 3)
@@ -623,9 +634,11 @@ export class BodyRig implements RigHandle {
   constructor(
     mesh: BodyMesh,
     style: BodyStyle,
-    opts: { ghost: boolean; opacity: number; prosthetic: Side | null; level: ProstheticLevel; highlight?: Side | null },
+    opts: { ghost: boolean; opacity: number; prosthetic: Side | null; level: ProstheticLevel; highlight?: Side | null; palette?: Partial<BodyPalette> },
   ) {
-    const { ghost, opacity, prosthetic, level, highlight = null } = opts
+    const { ghost, prosthetic, level, highlight = null } = opts
+    const palette: BodyPalette = { left: LASER.left, right: LASER.right, torso: TORSO_COLOR, hardware: HARDWARE_COLOR, strength: 1, ...opts.palette }
+    const opacity = opts.opacity * palette.strength
     this.prosthetic = prosthetic
     this.level = level
     const src = style === 'laser' ? mesh.mid : mesh.low
@@ -644,10 +657,10 @@ export class BodyRig implements RigHandle {
     // colours: each leg its own green, blending into the torso's
     const n = this.rest.length / 3
     const colors = new Float32Array(n * 3)
-    const torso = new THREE.Color(TORSO_COLOR)
+    const torso = new THREE.Color(palette.torso)
     const legC = {
-      left: new THREE.Color(highlight === 'left' ? HIGHLIGHT : LASER.left),
-      right: new THREE.Color(highlight === 'right' ? HIGHLIGHT : LASER.right),
+      left: new THREE.Color(highlight === 'left' ? HIGHLIGHT : palette.left),
+      right: new THREE.Color(highlight === 'right' ? HIGHLIGHT : palette.right),
     }
     const c = new THREE.Color()
     for (let i = 0; i < n; i++) {
@@ -694,7 +707,7 @@ export class BodyRig implements RigHandle {
         new THREE.MeshBasicMaterial({
           vertexColors: true,
           transparent: true,
-          opacity: ghost ? 0 : 0.045,
+          opacity: ghost ? 0 : 0.045 * palette.strength,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
           side: THREE.DoubleSide,
@@ -737,7 +750,7 @@ export class BodyRig implements RigHandle {
       const { parts, socketLine } = prostheticParts(this.rest, this.skin, J, prosthetic, level)
       this.socketLine = socketLine
       for (const pp of parts) {
-        const p = new RigidPart(pp.rings, pp.axis, pp.bone, style, partMaterials.line)
+        const p = new RigidPart(pp.rings, pp.axis, pp.bone, style, partMaterials.line, palette.hardware)
         this.parts.push(p)
         this.disposables.push(p)
         add(p.object)
@@ -925,7 +938,7 @@ export class BodyRig implements RigHandle {
     for (let i = 0; i < kit.materials.length; i++) {
       const u = kit.materials[i].uniforms
       ;(u.uColor.value as THREE.Color).copy(f.color)
-      u.uGain.value = k * (0.45 + 0.4 * pulse)
+      u.uGain.value = k * (0.3 + 0.3 * pulse)
     }
     // the glow sits on the joint: one, or one per leg when no side was named
     const both = f.part !== 'trunk' && !f.side && !this.prosthetic

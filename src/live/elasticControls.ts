@@ -3,20 +3,20 @@
  *   one finger / left-drag          orbit (no elastic; the camera stays above the floor)
  *   two fingers / right- or shift-drag   pan
  *   pinch / wheel                   zoom
+ *   trackpad: two fingers sideways  orbit, like dragging sideways (up-down and pinch zoom)
  *
  * Pan and zoom have rubber-band limits like iOS overscroll: inside the allowed range they
  * follow the fingers 1:1, past it they resist more and more, and on release (or shortly after
  * the last wheel tick) they spring back to the limit. Orbit and pan keep a little momentum.
  *
- * Everything is kept relative to the walker: `anchor` is the floor point under them and
- * `heading` the way they face, both set by the owner every frame. So the limits travel with a
- * followed walker, a pan the user made stays put while they walk, and "from the left leg's
- * side" stays true when they turn round. Programmatic moves (`glideTo`) yield the moment the
- * user grabs the scene.
+ * Positions are kept relative to `anchor`, the floor point under the walker (set by the owner
+ * every frame): the limits travel with a followed walker and a pan the user made stays put
+ * while they walk. Directions are not: the camera's angle is the user's (or `glideTo`'s) and
+ * nothing else turns it. Programmatic moves (`glideTo`) yield the moment the user grabs the scene.
  */
 import * as THREE from 'three';
 
-/** look-at point: how far it may be panned from the walker (m, walker's frame) */
+/** look-at point: how far it may be panned from the walker (m) */
 const PAN_SIDE = 0.9;
 const PAN_Y = [0.1, 1.3] as const;
 /** camera distance (m) */
@@ -34,8 +34,10 @@ const SPRING_W = 15;
 const SPRING_Z = 0.72;
 /** momentum dies away at this rate (1/s) */
 const FRICTION = 5.5;
-/** a wheel lets go of the zoom this long after its last tick (ms) */
-const WHEEL_RELEASE_MS = 140;
+/** a wheel / trackpad gesture is over this long after its last event (ms): the zoom lets go, the orbit coasts */
+const WHEEL_RELEASE_MS = 150;
+/** a trackpad swipe must travel this far (px) before it is taken as sideways or up-down */
+const WHEEL_DEAD_ZONE = 4;
 /** a glide settles in roughly 6 / this (s) */
 const GLIDE_W = 6.5;
 
@@ -57,6 +59,8 @@ class Axis {
   /** seconds of easing toward the fingers (0: stuck to them; a wheel wants a little) */
   private lag = 0;
   private goal: number | null = null;
+  /** the limit that is pulling it back (-1 the low one, 1 the high one), from overshoot until it rests there */
+  private pulled = 0;
 
   constructor(x: number, lo: number, hi: number, give: number) {
     this.x = x;
@@ -74,6 +78,7 @@ class Axis {
     this.held = true;
     this.lag = lag;
     this.goal = null;
+    this.pulled = 0;
   }
 
   drag(d: number) {
@@ -88,6 +93,7 @@ class Axis {
   glide(to: number) {
     this.goal = Math.min(this.hi, Math.max(this.lo, to));
     this.held = false;
+    this.pulled = 0;
   }
 
   jump(to: number) {
@@ -95,6 +101,7 @@ class Axis {
     this.v = 0;
     this.goal = null;
     this.held = false;
+    this.pulled = 0;
   }
 
   get gliding() {
@@ -126,19 +133,23 @@ class Axis {
       }
       return true;
     }
-    // free: momentum inside the limits, a spring back to the limit outside them
+    // free: momentum inside the limits; once past one, a spring to that limit, which keeps
+    // hold through its small bounce so the axis comes to rest on the limit, not just inside it
     const n = Math.max(1, Math.ceil(dt / 0.008));
     const h = dt / n;
     for (let i = 0; i < n; i++) {
-      const over = this.x < this.lo ? this.x - this.lo : this.x > this.hi ? this.x - this.hi : 0;
-      const a = over !== 0 ? -SPRING_W * SPRING_W * over - 2 * SPRING_Z * SPRING_W * this.v : -FRICTION * this.v;
+      if (this.x < this.lo) this.pulled = -1;
+      else if (this.x > this.hi) this.pulled = 1;
+      const over = this.pulled < 0 ? this.x - this.lo : this.pulled > 0 ? this.x - this.hi : 0;
+      const a = this.pulled !== 0 ? -SPRING_W * SPRING_W * over - 2 * SPRING_Z * SPRING_W * this.v : -FRICTION * this.v;
       this.v += a * h;
       this.x += this.v * h;
     }
-    const over = this.x < this.lo ? this.x - this.lo : this.x > this.hi ? this.x - this.hi : 0;
+    const over = this.pulled < 0 ? this.x - this.lo : this.pulled > 0 ? this.x - this.hi : 0;
     if (Math.abs(this.v) < 2e-3 && Math.abs(over) < 2e-4) {
       this.v = 0;
-      if (over !== 0) this.x = this.x < this.lo ? this.lo : this.hi;
+      if (this.pulled !== 0) this.x = this.pulled < 0 ? this.lo : this.hi;
+      this.pulled = 0;
       return false;
     }
     return true;
@@ -148,9 +159,8 @@ class Axis {
 type Mode = 'idle' | 'orbit' | 'pan' | 'pinch';
 
 export class ElasticControls {
-  /** the floor point under the walker, and the way they face (radians about y, 0 = +x): set by the owner */
+  /** the floor point under the walker: set by the owner */
   readonly anchor = new THREE.Vector3();
-  heading = 0;
   /** what the camera looks at, and from how far (read after `update`) */
   readonly target = new THREE.Vector3();
   distance = 2;
@@ -165,14 +175,14 @@ export class ElasticControls {
   /** camera distance at which the body fits the view: zoom is kept relative to it */
   private fit = 2;
   private viewHeight = 400;
-  /** camera direction from the target: azimuth relative to the heading, polar from straight up */
+  /** camera direction from the target: azimuth about y in the room (0 = from +x), polar from straight up */
   private azimuth = 0;
   private polar = 1.3;
   private vAz = 0;
   private vPolar = 0;
   private azGoal: number | null = null;
   private polarGoal = 0;
-  /** look-at point in the walker's frame (x forward), and log(distance / fit) */
+  /** look-at point relative to the anchor, and log(distance / fit) */
   private readonly panX = new Axis(0, -PAN_SIDE, PAN_SIDE, PAN_GIVE);
   private readonly panY = new Axis(0.55, PAN_Y[0], PAN_Y[1], PAN_GIVE);
   private readonly panZ = new Axis(0, -PAN_SIDE, PAN_SIDE, PAN_GIVE);
@@ -186,13 +196,21 @@ export class ElasticControls {
   private lastMove = 0;
   private pinchDist = 0;
   private wheelUntil = 0;
-  private wheeling = false;
+  /**
+   * What the wheel / trackpad gesture in progress is doing. Decided once per gesture from its
+   * dominant direction, so a sideways swipe that wanders a little never zooms as well.
+   */
+  private wheeling: 'no' | 'undecided' | 'zoom' | 'orbit' = 'no';
+  private wheelX = 0;
+  private wheelY = 0;
+  private wheelAt = 0;
 
   constructor(camera: THREE.PerspectiveCamera, el: HTMLElement, onChange: () => void) {
     this.camera = camera;
     this.el = el;
     this.onChange = onChange;
     el.style.touchAction = 'none';
+    el.style.overscrollBehavior = 'none';
     el.addEventListener('pointerdown', this.down);
     el.addEventListener('pointermove', this.move);
     el.addEventListener('pointerup', this.up);
@@ -213,6 +231,15 @@ export class ElasticControls {
     el.removeEventListener('dblclick', this.dbl);
   }
 
+  /** the camera's direction from the look-at point: radians about y in the room (0 = from +x), and from straight up */
+  get azimuthNow() {
+    return this.azimuth;
+  }
+
+  get polarNow() {
+    return this.polar;
+  }
+
   /** the user has a finger or button down on the scene */
   get grabbed() {
     return this.mode !== 'idle';
@@ -231,7 +258,7 @@ export class ElasticControls {
     this.zoom.hi = Math.max(0.2, Math.log(DIST[1] / fit));
   }
 
-  /** Ease to a framing: camera direction (azimuth from the walker's heading, polar), looking at `lookY` above the anchor, zoomed to fit. */
+  /** Ease to a framing: camera direction (azimuth in the room, polar), looking at `lookY` above the anchor, zoomed to fit. */
   glideTo(azimuth: number, polar: number, lookY: number) {
     if (this.grabbed) return; // the user is holding the scene: theirs
     this.azGoal = this.azimuth + wrapPi(azimuth - this.azimuth);
@@ -241,7 +268,7 @@ export class ElasticControls {
     this.panY.glide(lookY);
     this.panZ.glide(0);
     this.zoom.glide(0);
-    this.wheeling = false;
+    this.wheeling = 'no';
     this.onChange();
   }
 
@@ -260,11 +287,11 @@ export class ElasticControls {
 
   /** Advance momentum, springs and glides by dt and place the camera; true while anything is still moving. */
   update(dt: number): boolean {
-    if (this.wheeling && performance.now() > this.wheelUntil) {
-      this.wheeling = false;
-      this.zoom.release(4);
+    if (this.wheeling !== 'no' && performance.now() > this.wheelUntil) {
+      if (this.wheeling === 'zoom') this.zoom.release(4);
+      this.wheeling = 'no';
     }
-    let busy = this.grabbed || this.wheeling;
+    let busy = this.grabbed || this.wheeling !== 'no';
     // (each must run: no short-circuit)
     busy = this.panX.step(dt) || busy;
     busy = this.panY.step(dt) || busy;
@@ -287,7 +314,8 @@ export class ElasticControls {
         this.azGoal = null;
         this.vAz = this.vPolar = 0;
       } else busy = true;
-    } else if (this.mode !== 'orbit' && (this.vAz !== 0 || this.vPolar !== 0)) {
+    } else if (this.mode !== 'orbit' && !(this.wheeling === 'orbit' && performance.now() - this.wheelAt < 40) && (this.vAz !== 0 || this.vPolar !== 0)) {
+      // (a sideways swipe coasts as soon as its events stop coming, without waiting for the gesture to time out)
       // momentum after letting go
       this.azimuth += this.vAz * dt;
       this.polar += this.vPolar * dt;
@@ -302,11 +330,9 @@ export class ElasticControls {
       this.vPolar = 0;
     }
 
-    const ch = Math.cos(this.heading);
-    const sh = Math.sin(this.heading);
-    const t = this.target.set(this.anchor.x + this.panX.x * ch - this.panZ.x * sh, this.panY.x, this.anchor.z + this.panX.x * sh + this.panZ.x * ch);
+    const t = this.target.set(this.anchor.x + this.panX.x, this.panY.x, this.anchor.z + this.panZ.x);
     const d = (this.distance = this.fit * Math.exp(this.zoom.x));
-    const th = this.heading + this.azimuth;
+    const th = this.azimuth;
     const sp = Math.sin(this.polar);
     const cam = this.camera;
     cam.position.set(t.x + d * sp * Math.cos(th), Math.max(MIN_CAMERA_Y, t.y + d * Math.cos(this.polar)), t.z + d * sp * Math.sin(th));
@@ -323,7 +349,8 @@ export class ElasticControls {
   private grabAll() {
     this.azGoal = null;
     this.vAz = this.vPolar = 0;
-    this.wheeling = false;
+    if (this.wheeling === 'zoom') this.zoom.release(4);
+    this.wheeling = 'no';
     this.onGrab?.();
   }
 
@@ -402,11 +429,9 @@ export class ElasticControls {
     const wx = (-dx * m[0] + dy * m[4]) * s;
     const wy = (-dx * m[1] + dy * m[5]) * s;
     const wz = (-dx * m[2] + dy * m[6]) * s;
-    const ch = Math.cos(this.heading);
-    const sh = Math.sin(this.heading);
-    this.panX.drag(wx * ch + wz * sh);
+    this.panX.drag(wx);
     this.panY.drag(wy);
-    this.panZ.drag(-wx * sh + wz * ch);
+    this.panZ.drag(wz);
   }
 
   private readonly up = (e: PointerEvent) => {
@@ -433,20 +458,61 @@ export class ElasticControls {
     this.onChange();
   };
 
+  /**
+   * Mouse wheel and trackpad. Up-down (and a pinch, which arrives as ctrl+wheel) zooms, with
+   * the rubber band; a two-finger swipe sideways orbits exactly as dragging sideways does: the
+   * scene follows the fingers (the page would have scrolled by deltaX, so it moves by -deltaX),
+   * at the drag's sensitivity, and coasts when the fingers lift.
+   */
   private readonly wheel = (e: WheelEvent) => {
+    // ours: no page scroll, and no back / forward navigation on a sideways swipe
     e.preventDefault();
     if (this.mode === 'pinch') return;
-    if (!this.wheeling) {
+    const now = performance.now();
+    // lines / pages to pixels
+    const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1;
+    const dx = e.deltaX * unit;
+    const dy = e.deltaY * unit;
+    if (this.wheeling === 'no') {
+      // a new gesture: stop any glide or coasting, and see which way it goes
       this.grabAll();
-      this.zoom.grab(0.07);
+      this.wheeling = 'undecided';
+      this.wheelX = this.wheelY = 0;
+      this.wheelAt = now;
     }
-    this.wheeling = true;
-    this.wheelUntil = performance.now() + WHEEL_RELEASE_MS;
-    // lines / pages to pixels; a trackpad pinch arrives as ctrl+wheel with small deltas
-    const px = e.deltaY * (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1);
-    this.zoom.drag(Math.max(-0.6, Math.min(0.6, px * (e.ctrlKey ? 0.01 : 0.0016))));
+    this.wheelUntil = now + WHEEL_RELEASE_MS;
+    if (this.wheeling === 'undecided') {
+      this.wheelX += dx;
+      this.wheelY += dy;
+      const ax = Math.abs(this.wheelX);
+      const ay = Math.abs(this.wheelY);
+      if (e.ctrlKey || (ay >= ax && ay >= WHEEL_DEAD_ZONE)) {
+        this.wheeling = 'zoom';
+        this.zoom.grab(0.07);
+        this.wheelZoom(this.wheelY, e.ctrlKey);
+      } else if (ax > ay && ax >= WHEEL_DEAD_ZONE) {
+        this.wheeling = 'orbit';
+        this.wheelOrbit(this.wheelX, now);
+      }
+    } else if (this.wheeling === 'zoom') this.wheelZoom(dy, e.ctrlKey);
+    else this.wheelOrbit(dx, now);
     this.onChange();
   };
+
+  private wheelZoom(px: number, pinch: boolean) {
+    // a trackpad pinch arrives as ctrl+wheel with small deltas
+    this.zoom.drag(Math.max(-0.6, Math.min(0.6, px * (pinch ? 0.01 : 0.0016))));
+  }
+
+  private wheelOrbit(px: number, now: number) {
+    const da = -px * ORBIT_SPEED;
+    const dt = Math.min(0.1, Math.max(0.004, (now - this.wheelAt) / 1000));
+    this.wheelAt = now;
+    this.azimuth += da;
+    // the speed it is turning at: what it coasts on when the swipe ends
+    this.vAz += (Math.max(-12, Math.min(12, da / dt)) - this.vAz) * 0.5;
+    this.vPolar = 0;
+  }
 
   private readonly noMenu = (e: Event) => e.preventDefault();
 
