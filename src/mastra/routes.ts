@@ -7,6 +7,7 @@ import { DebriefAssembler, buildDebriefPrompt, pickAnchors } from '../coach/live
 import type { DebriefStep, DebriefStreamLine } from '../coach/liveDebriefTypes';
 import { analyzeSession } from '../coach/session';
 import { DEMO_USER_ID, coachStore, newSessionId } from '../coach/store';
+import { archiveSession } from '../coach/tiger';
 import type { Limb } from '../pose/limb';
 import { elevenlabs } from './elevenlabs';
 import { thumbsUpSchema } from './agents/gesture-agent';
@@ -142,8 +143,10 @@ export const coachRoutes = [
       const recording = { ...body.data.recording, prostheticSide: limb?.side, limb: limb ?? undefined };
       const { session, gait } = analyzeSession(recording, { limb, plan });
       const id = newSessionId();
-      await coachStore.saveSession({ id, userId, recording, session, steps: gait.steps, debrief: null });
+      const stored = { id, userId, recording, session, steps: gait.steps, debrief: null };
+      await coachStore.saveSession(stored);
       const mastra = c.get('mastra');
+      archiveSession(stored, { source: 'capture' }, mastra.getLogger()); // a copy for later analysis; not waited for
       runDebrief(mastra, id).catch((e) => mastra.getLogger().error(`Debrief ${id} failed: ${e}`));
       return c.json({ sessionId: id, session }, 201);
     },
@@ -232,7 +235,10 @@ export const coachRoutes = [
 
               // saved like any other session (the replay and the old debrief page can load it), but
               // the slow written debrief is not started: this stream is the debrief
-              await coachStore.saveSession({ id, userId, recording, session, steps: gait.steps, debrief: null });
+              const stored = { id, userId, recording, session, steps: gait.steps, debrief: null };
+              await coachStore.saveSession(stored);
+              // a copy for later analysis; not waited for
+              archiveSession(stored, { source: body.data.source ?? 'live', events: body.data.events }, log);
               send({ type: 'session', sessionId: id });
               marks.session = Date.now() - started;
               // said at once, while the model is still thinking
