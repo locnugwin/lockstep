@@ -25,7 +25,7 @@ function Accent({ children }: { children: string }) {
 
 export default function LandingPage() {
   return (
-    <main className="relative flex h-full flex-col items-center justify-center overflow-hidden px-6 pb-[30vh] font-display font-medium">
+    <main className="relative flex h-full flex-col items-center justify-center overflow-hidden px-6 pb-[4vh] font-display font-medium">
       <h1 className="w-full max-w-2xl">
         <Logo className="h-auto w-full overflow-visible" />
       </h1>
@@ -34,12 +34,12 @@ export default function LandingPage() {
           Every step, <Accent>together</Accent>.
         </p>
       </div>
-      <nav className="absolute inset-x-0 bottom-8 flex animate-fade-in flex-col-reverse items-center justify-center gap-3 [animation-delay:1600ms] motion-reduce:animate-none sm:flex-row sm:gap-4 md:bottom-12">
+      <nav className="mt-10 flex animate-fade-in flex-col-reverse items-center justify-center gap-3 [animation-delay:1600ms] motion-reduce:animate-none sm:flex-row sm:gap-5 md:mt-12">
         <Link
           to="/assess"
           data-boop="button"
           data-say="assess"
-          className="rounded-full border-2 border-tide px-6 py-3 text-base font-medium text-ink transition hover:bg-tide-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide"
+          className="rounded-full border-2 border-tide px-7 py-3.5 text-lg font-medium text-ink transition hover:bg-tide-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide"
         >
           Assess My Performance
         </Link>
@@ -47,7 +47,7 @@ export default function LandingPage() {
           to="/live"
           data-boop="button"
           data-say="live"
-          className="rounded-full border-2 border-frost bg-frost px-6 py-3 text-base font-medium text-ink transition hover:border-ink hover:bg-ink hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide"
+          className="rounded-full border-2 border-frost bg-frost px-7 py-3.5 text-lg font-medium text-ink transition hover:border-ink hover:bg-ink hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide"
         >
           Let's Step Together
         </Link>
@@ -221,7 +221,8 @@ function Mascot() {
       if (!m) return;
       m.setMuted(true);
       m.setIdle(false);
-      await m.setZone(full, { hop: true });
+      // she lands in the open space under the buttons, says hello there, then has the whole page
+      await m.setZone({ x: full.w / 2 - 230, y: Math.max(0, full.h - 500), w: 460, h: Math.min(full.h, 500) - 8 }, { hop: true });
       setZone(full);
       void m.perform('wave', 1500);
       await m.speak(pick(LINES.hello));
