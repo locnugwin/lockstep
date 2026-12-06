@@ -71,7 +71,10 @@ def pick_device(forced: str | None, threads: int) -> tuple[str, dict, str]:
     candidates: list[tuple[str, dict, str]] = []
     devices = core.available_devices
     if forced in (None, "GPU"):
-        candidates += [(d, {"PERFORMANCE_HINT": "LATENCY"}, d) for d in devices if d.startswith("GPU")]
+        # full precision: the GPU's default half floats move keypoints on low-confidence frames,
+        # for about a third less time per pose
+        gpu = {"PERFORMANCE_HINT": "LATENCY", "INFERENCE_PRECISION_HINT": "f32"}
+        candidates += [(d, gpu, d) for d in devices if d.startswith("GPU")]
     if forced in (None, "CPU") or not candidates:
         # 4 threads measured fastest on a hybrid (P+E core) laptop CPU; more spill onto slow cores
         candidates.append(("CPU", {"INFERENCE_NUM_THREADS": threads}, f"CPU ×{threads}"))

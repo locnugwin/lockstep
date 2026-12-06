@@ -138,8 +138,9 @@ export class RtmPose {
           const { url, size } = RTM_MODELS.det[d]
           return makeDetector(await native.open(fileName(url), [1, 3, size, size]), size)
         }
-        // off a discrete GPU the m detector is still too slow to fire mid-walk: live on tiny, as with WASM
-        const live: RtmDetector = native.device.startsWith('GPU') ? detector : 'tiny'
+        // The m detector takes ~100 ms even on a laptop GPU, a visible hitch each time it fires
+        // mid-walk: track live with tiny, as on WASM, and keep m for offline analysis.
+        const live: RtmDetector = 'tiny'
         const [det, pose] = await Promise.all([loadDet(live), native.open(fileName(RTM_MODELS.pose), [1, 3, POSE_H, POSE_W])])
         return new RtmPose(det, pose, `native ${native.device}`, live === detector ? null : () => loadDet(detector), native)
       } catch (e) {
