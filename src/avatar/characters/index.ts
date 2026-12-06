@@ -1,6 +1,7 @@
 /**
  * The coach avatars, and which one is on screen. The choice is made in the developer
- * settings on /live (press "s") and kept in this browser's localStorage.
+ * settings on /live (press "s") and kept in this browser's localStorage. Whichever is chosen
+ * is the roaming coach everywhere Melissa is (src/live/Melissa.tsx), with all she can do.
  */
 
 import { useSyncExternalStore } from 'react';
@@ -17,13 +18,17 @@ export type { Character, Move } from './parts';
 /** The first is the default. */
 export const CHARACTERS: Character[] = [melissa, clyde, dog, emoji, skull, bunny];
 
-/** Moves every avatar makes in its own way (CoachAvatar's `perform`), besides the ones it lists itself. */
+/** Moves every avatar makes in its own way, besides the ones it lists itself (the exercises are on /dev/melissa). */
 export const SHARED_MOVES = [
   { id: 'wave', label: 'Wave' },
   { id: 'cheer', label: 'Cheer' },
   { id: 'bounce', label: 'Bounce' },
-  { id: 'point', label: 'Point' },
-  { id: 'walk', label: 'Cross over' },
+  { id: 'nod', label: 'Nod' },
+  { id: 'think', label: 'Think' },
+  { id: 'peek', label: 'Peek' },
+  { id: 'stretch', label: 'Stretch' },
+  { id: 'squat', label: 'Squat' },
+  { id: 'march', label: 'March' },
 ];
 
 const KEY = 'lockstep.avatar';

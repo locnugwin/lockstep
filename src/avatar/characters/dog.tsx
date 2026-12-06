@@ -1,7 +1,7 @@
 import { Body, Eye, clamp, finder, glance, hold, pick, play, stroll, toward, type Character, type Move } from './parts';
 import { MELISSA_LINES } from './melissa';
 
-// Melissa as a fluffy white puppy, sitting up and listening. All fluff is clouds of circles.
+// Lil pup: Melissa as a fluffy white puppy, sitting up and listening. All fluff is clouds of circles.
 // Her tail wags (harder when she's pleased or talking), her ears flop as she bounds about,
 // and she cocks her head, pants, wiggles and sits up to beg.
 const FUR = '#fcfbf8';
@@ -122,7 +122,7 @@ const BEG: Move = { id: 'beg', label: 'Sit up', ms: 1900, also: happily(1900) };
 export const dog: Character = {
   id: 'dog',
   name: 'Melissa',
-  label: 'Melissa (puppy)',
+  label: 'Lil pup',
   shape: {
     hands: { l: [-13, 79], r: [13, 79] },
     shoulder: CHEST.x,
@@ -135,6 +135,9 @@ export const dog: Character = {
     gesture: 0.55,
     mouth: [2, 9],
     center: [0, 0],
+    top: -111,
+    handScale: 0.5,
+    arm: 82,
   },
   Art,
 

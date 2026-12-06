@@ -1,7 +1,7 @@
 import { Body, Eye, finder, glance, hold, pick, play, stroll, toward, type Character, type Move } from './parts';
 import { MELISSA_LINES } from './melissa';
 
-// Melissa as a blue ball of astonishment: huge eyes, a small "o" of a mouth, and two mitts
+// Blue guy: Melissa as a blue ball of astonishment: huge eyes, a small "o" of a mouth, and two mitts
 // that fly to the top of her head when it all gets too much. She bounces like a rubber ball,
 // her pupils dart about, and she wipes her brow when a line is safely said.
 const BLUE = '#2385e6';
@@ -78,7 +78,7 @@ const WOBBLE: Move = { id: 'wobble', label: 'Wobble', ms: 1400 };
 export const emoji: Character = {
   id: 'emoji',
   name: 'Melissa',
-  label: 'Melissa (emoji)',
+  label: 'Blue guy',
   shape: {
     hands: { l: [-87, 18], r: [87, 18] },
     shoulder: 42,
@@ -90,6 +90,7 @@ export const emoji: Character = {
     spring: 500,
     squash: 1.5,
     center: [0, CY],
+    top: CY - R,
   },
   Art,
 
