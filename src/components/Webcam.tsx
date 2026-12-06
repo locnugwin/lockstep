@@ -6,9 +6,11 @@ type Status = 'idle' | 'starting' | 'live' | 'error';
 type WebcamFeedProps = {
   /** each tracked pose frame (null when no one is in view); e.g. to feed the coach */
   onPose?: (frame: LivePoseFrame | null) => void;
+  /** the camera has just started showing video */
+  onLive?: () => void;
 };
 
-export function WebcamFeed({ onPose }: WebcamFeedProps = {}) {
+export function WebcamFeed({ onPose, onLive }: WebcamFeedProps = {}) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -34,6 +36,7 @@ export function WebcamFeed({ onPose }: WebcamFeedProps = {}) {
       video.srcObject = stream;
       await video.play();
       setStatus('live');
+      onLive?.();
     } catch (err) {
       setError(describe(err));
       setStatus('error');

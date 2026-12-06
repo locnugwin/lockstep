@@ -5,6 +5,7 @@ import type { Debrief } from '../coach/debrief';
 import { analyzeSession } from '../coach/session';
 import { DEMO_USER_ID, coachStore, newSessionId } from '../coach/store';
 import type { Limb } from '../pose/limb';
+import { elevenlabs } from './elevenlabs';
 
 /**
  * The app's API (the browser reaches it through Vite's /coach proxy):
@@ -12,6 +13,7 @@ import type { Limb } from '../pose/limb';
  *   POST /coach/sessions                analyse a captured walk  { recording } → { sessionId, session }
  *   GET  /coach/sessions/:id            recording, analysis, steps and debrief (if made)
  *   POST /coach/sessions/:id/debrief    the coach's debrief (cached; ?fresh=1 to redo)
+ *   POST /coach/speak                   a line of the coach's speech  { text } → MP3 audio (ElevenLabs)
  * The debrief takes the coach ~30–60 s, so it starts as soon as a session is saved and the
  * debrief request just waits for it.
  * One demo user for now; analysis always uses the stored profile's limb, not the client's.
@@ -23,6 +25,11 @@ const recordingSchema = z.object({
   duration: z.number().positive(),
   createdAt: z.number(),
 });
+
+// The coach's voice. Any ElevenLabs voice id works; the default is their stock "Sarah".
+// Flash is the low-latency model: a short line comes back in well under a second.
+const VOICE_ID = process.env.ELEVENLABS_VOICE_ID ?? 'EXAVITQu4vr4xnSDxMaL';
+const VOICE_MODEL = process.env.ELEVENLABS_MODEL_ID ?? 'eleven_flash_v2_5';
 
 const inFlight = new Map<string, Promise<Debrief>>();
 
@@ -86,6 +93,25 @@ export const coachRoutes = [
         return c.json(await runDebrief(c.get('mastra'), sessionId));
       } catch (e) {
         return c.json({ error: `Debrief failed: ${e instanceof Error ? e.message : e}` }, 500);
+      }
+    },
+  }),
+
+  registerApiRoute('/coach/speak', {
+    method: 'POST',
+    handler: async (c) => {
+      const body = z.object({ text: z.string().trim().min(1).max(600) }).safeParse(await c.req.json().catch(() => null));
+      if (!body.success) return c.json({ error: 'Expected { text } of 1 to 600 characters' }, 400);
+      try {
+        const audio = await elevenlabs.textToSpeech.stream(
+          VOICE_ID,
+          { text: body.data.text, modelId: VOICE_MODEL, outputFormat: 'mp3_44100_128' },
+          { abortSignal: c.req.raw.signal },
+        );
+        return new Response(audio, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' } });
+      } catch (e) {
+        c.get('mastra').getLogger().error(`Speech failed: ${e}`);
+        return c.json({ error: `Speech failed: ${e instanceof Error ? e.message : e}` }, 502);
       }
     },
   }),
