@@ -75,6 +75,8 @@ export default defineConfig({
     proxy: { '/coach': process.env.MASTRA_URL ?? 'http://localhost:4111' },
   },
   preview: { headers: crossOriginIsolation },
+  // the recording of a /live capture is built in a module worker (src/live/captureWorker.ts)
+  worker: { format: 'es' },
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

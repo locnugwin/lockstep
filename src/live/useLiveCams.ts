@@ -6,11 +6,12 @@ import type { Point, Side } from '@/pose/landmarks';
 import type { Limb } from '@/pose/limb';
 import { LivePoseFeed, type LiveView } from '@/pose/liveLift';
 import { LiveSmoother } from '@/pose/oneEuro';
-import { buildRecording } from '@/pose/recording';
 import { RtmPose, liftToWorld } from '@/pose/rtmpose';
 import { SpikeGuard } from '@/pose/spikeGuard';
-import { buildTwoCamRecording } from '@/pose/twoView';
+import { GAP_S, NOTHING_KEPT, buildCapture, packFrames, unpackRecording, type FromCaptureWorker, type ToCaptureWorker } from './buildCapture';
 import type { CamState, CamStatus, CaptureResult, LiveCams } from './types';
+
+export { buildCapture };
 
 /**
  * The cameras of the /live page: two of them, started without being asked, both tracked on the
@@ -19,7 +20,7 @@ import type { CamState, CamStatus, CaptureResult, LiveCams } from './types';
  *
  *   pickCameras     which device is camera 1 (the laptop) and camera 2 (the phone)
  *   makeFakeWalker  ?fake=1 / ?fake=2: a synthetic walker instead of cameras, for testing
- *   buildCapture    the kept frames of a capture -> a Recording
+ *   buildCapture    the kept frames of a capture -> a Recording (buildCapture.ts, run in captureWorker.ts)
  *   LiveCamEngine   everything that runs outside React (streams, tracking, feed, capture)
  *   useLiveCams     the hook the page uses
  *
@@ -243,52 +244,6 @@ export function makeFakeWalker(prosthetic: Side = 'left'): FakeWalker {
   return { at, stumbleAt };
 }
 
-// ---------------------------------------------------------------- capture -> Recording
-
-/** a pause in a camera's tracking longer than this (s) is marked as "no one seen" in what is kept */
-const GAP_S = 0.25;
-/** both cameras must have tracked the walker for this share of the capture to fuse them */
-const TWO_VIEW_SHARE = 0.5;
-/** less walking than this (s) is not worth reviewing */
-const MIN_REVIEW_S = 5;
-const NOT_ENOUGH = "I couldn't see your legs clearly enough to review that walk. Check that your feet stay in view and try again.";
-const NOTHING_KEPT = "I didn't catch any of that walk. Step back so I can see you from head to toe and try again.";
-
-/** share of the capture a camera was tracking the walker's legs */
-function trackedShare(frames: RawFrame[], duration: number): number {
-  let seen = 0;
-  let prev: RawFrame | null = null;
-  for (const f of frames) {
-    const legs = f.img ? (f.img[25].visibility + f.img[26].visibility + f.img[27].visibility + f.img[28].visibility) / 4 : 0;
-    const ok = legs >= 0.35;
-    if (ok && prev) seen += Math.min(GAP_S, f.t - prev.t);
-    prev = ok ? f : null;
-  }
-  return duration > 0 ? seen / duration : 0;
-}
-
-/**
- * The frames kept during a capture (camera 1 = front, camera 2 = side, one clock) -> the
- * recording: fused from both views when both tracked the walker for at least half of it,
- * else from the camera that saw more.
- */
-export function buildCapture(frames: [RawFrame[], RawFrame[]], aspect: [number, number], duration: number, limb?: Limb): CaptureResult {
-  const share = frames.map((f) => trackedShare(f, duration));
-  if (Math.max(share[0], share[1]) === 0) return { recording: null, source: 'single', problem: NOTHING_KEPT };
-  if (Math.min(share[0], share[1]) >= TWO_VIEW_SHARE) {
-    // the lab's two-camera builder only knows above-knee prostheses (it moves the knee point
-    // down the socket), so only tell it the side for those; the full limb is set afterwards
-    const aboveKnee = limb?.level === 'transfemoral' ? limb.side : undefined;
-    const { recording } = buildTwoCamRecording({ side: frames[1], front: frames[0] }, { side: aspect[1], front: aspect[0] }, duration, aboveKnee);
-    if (recording && recording.duration >= MIN_REVIEW_S)
-      return { recording: { ...recording, prostheticSide: limb?.side, limb }, source: 'two-view', problem: null };
-  }
-  const best = share[1] > share[0] ? 1 : 0;
-  const { recording } = buildRecording(frames[best], { aspect: aspect[best], lifted: true, limb });
-  if (!recording || recording.duration < MIN_REVIEW_S) return { recording: null, source: 'single', problem: NOT_ENOUGH };
-  return { recording, source: 'single', problem: null };
-}
-
 // ---------------------------------------------------------------- the engine
 
 /** give a camera this long to open, and again to show its first frame, before moving on */
@@ -312,8 +267,10 @@ const PRIMARY_HOLD_S = 1.5;
 const PRIMARY_MARGIN = 0.12;
 /** camera 2 must have (or have lost) the walker this long (s) before the cameras' live-3D roles change */
 const ROLE_HOLD_S = 0.4;
-/** wait this long after a capture ends before building its recording (see finishCapture) */
+/** building on the page (no worker): wait this long after the capture ends first (see finishCapture) */
 const BUILD_AFTER_MS = 150;
+/** a worker that hasn't answered in this long is given up on, and the page builds the recording itself */
+const WORKER_TIMEOUT_MS = 6000;
 /** the overlay is drawn at up to this many lines: plenty for dots and bones, cheap to composite */
 const OVERLAY_LINES = 540;
 const QUALITY_JOINTS = [0, 11, 12, 23, 24, 25, 26, 27, 28];
@@ -477,6 +434,12 @@ export class LiveCamEngine {
 
   private cap = { on: false, t0: 0, duration: 0, frames: [[], []] as [RawFrame[], RawFrame[]] };
   private listeners = new Set<(f: RawFrame) => void>();
+  /** builds the recording off the main thread (captureWorker.ts); null until a capture starts */
+  private worker: Worker | null = null;
+  /** the worker failed once: build on the page from now on */
+  private workerBroken = false;
+  private builds = new Map<number, (r: { result: CaptureResult; ms: number } | null) => void>();
+  private buildId = 0;
 
   constructor(search = typeof location === 'undefined' ? '' : location.search) {
     const q = new URLSearchParams(search);
@@ -526,6 +489,7 @@ export class LiveCamEngine {
     this.feed.clear();
     void this.rtm?.release();
     this.rtm = null;
+    this.endWorker(false);
     this.inFlight = 0;
     this.backend = 'starting…';
     this.published = '';
@@ -1038,6 +1002,8 @@ export class LiveCamEngine {
   startCapture = (t = now()) => {
     this.cap = { on: true, t0: t, duration: 0, frames: [[], []] };
     if (this.stumble) this.walker?.stumbleAt(t + 12);
+    // load the worker now, so it is ready long before the capture ends
+    this.startWorker();
   };
 
   captureElapsed = (t = now()) => (this.cap.on ? t - this.cap.t0 : this.cap.duration);
@@ -1055,23 +1021,99 @@ export class LiveCamEngine {
     const frames = cap.frames;
     cap.frames = [[], []];
     const aspect: [number, number] = [this.slots[0].aspect, this.slots[1].aspect];
-    // The build is one block of work on the main thread (measured for 30 s: ~0.4 s from one
-    // camera, ~0.9 s fused). Let what the page does next (the coach starting her sentence) get
-    // going first, so the pause falls inside the sentence, not before it.
-    await new Promise((r) => setTimeout(r, BUILD_AFTER_MS));
     const t0 = performance.now();
-    const result = buildCapture(frames, aspect, cap.duration, this.limb);
+    let built = await this.buildInWorker(frames, aspect, cap.duration);
+    const where = built ? 'worker' : 'page';
+    if (!built) {
+      // No worker (it failed to load, threw, or timed out): build here. It is one 0.4-0.9 s
+      // block of work, so let what the page does next (the coach starting her sentence) get
+      // going first.
+      await new Promise((r) => setTimeout(r, BUILD_AFTER_MS));
+      const t1 = performance.now();
+      const result = buildCapture(frames, aspect, cap.duration, this.limb);
+      built = { result, ms: performance.now() - t1 };
+    }
     if (import.meta.env.DEV)
       (globalThis as { __liveCapture?: unknown }).__liveCapture = {
-        buildMs: Math.round(performance.now() - t0),
+        where,
+        buildMs: Math.round(built.ms),
+        totalMs: Math.round(performance.now() - t0),
         frames: frames.map((f) => f.length),
         duration: cap.duration,
-        source: result.source,
-        problem: result.problem,
-        recorded: result.recording?.duration ?? 0,
+        source: built.result.source,
+        problem: built.result.problem,
+        recorded: built.result.recording?.duration ?? 0,
       };
-    return result;
+    return built.result;
   };
+
+  private startWorker() {
+    if (this.worker || this.workerBroken || typeof Worker === 'undefined') return;
+    try {
+      const worker = new Worker(new URL('./captureWorker.ts', import.meta.url), { type: 'module' });
+      worker.onmessage = (e: MessageEvent<FromCaptureWorker>) => {
+        const t0 = performance.now();
+        const msg = e.data;
+        if (msg.type === 'ready') return;
+        if (msg.type === 'failed') console.warn('Building the recording in the worker failed, building on the page:', msg.error);
+        const built = msg.type === 'built' ? { result: { source: msg.source, problem: msg.problem, recording: msg.recording && unpackRecording(msg.recording) }, ms: msg.ms } : null;
+        if (import.meta.env.DEV) (globalThis as { __liveCaptureReceiveMs?: number }).__liveCaptureReceiveMs = performance.now() - t0;
+        this.builds.get(msg.id)?.(built);
+        this.builds.delete(msg.id);
+      };
+      // it could not be loaded, or threw outside a build
+      worker.onerror = (e) => {
+        console.warn('The recording worker is not usable, building on the page instead:', e.message);
+        this.endWorker(true);
+      };
+      this.worker = worker;
+      this.post({ type: 'warm' });
+    } catch (e) {
+      console.warn('The recording worker could not be started, building on the page instead:', e);
+      this.workerBroken = true;
+    }
+  }
+
+  private post(msg: ToCaptureWorker, transfer: Transferable[] = []) {
+    this.worker?.postMessage(msg, transfer);
+  }
+
+  /** stop the worker; whoever is waiting on it builds on the page instead */
+  private endWorker(broken: boolean) {
+    this.worker?.terminate();
+    this.worker = null;
+    this.workerBroken ||= broken;
+    for (const resolve of this.builds.values()) resolve(null);
+    this.builds.clear();
+  }
+
+  /** the recording, built in the worker; null when that can't be done (the caller then builds it) */
+  private buildInWorker(frames: [RawFrame[], RawFrame[]], aspect: [number, number], duration: number) {
+    this.startWorker();
+    if (!this.worker) return Promise.resolve(null);
+    const id = ++this.buildId;
+    return new Promise<{ result: CaptureResult; ms: number } | null>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.builds.has(id)) return;
+        console.warn('The recording worker took too long, building on the page instead');
+        this.endWorker(true);
+      }, WORKER_TIMEOUT_MS);
+      this.builds.set(id, (r) => {
+        clearTimeout(timer);
+        resolve(r);
+      });
+      try {
+        // flat arrays, handed over without a copy (the frames themselves stay here for the fallback)
+        const t0 = performance.now();
+        const packed: [ReturnType<typeof packFrames>, ReturnType<typeof packFrames>] = [packFrames(frames[0]), packFrames(frames[1])];
+        if (import.meta.env.DEV) (globalThis as { __liveCapturePackMs?: number }).__liveCapturePackMs = performance.now() - t0;
+        this.post({ type: 'build', id, frames: packed, aspect, duration, limb: this.limb }, packed.flatMap((p) => [p.t.buffer, p.data.buffer]));
+      } catch (e) {
+        console.warn('Could not hand the capture to the worker, building on the page instead:', e);
+        this.endWorker(true);
+      }
+    });
+  }
 
   cancelCapture = () => {
     this.cap = { on: false, t0: 0, duration: 0, frames: [[], []] };
