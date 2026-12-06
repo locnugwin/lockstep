@@ -1,11 +1,12 @@
 /**
- * How Melissa's voice is tuned, as set in the developer settings on /live (press "s").
+ * How the coach's voice is tuned, as set in the developer settings on /live (press "s").
  * Kept in this browser's localStorage and sent with every line of speech; anything left
- * unset falls back to the coach server's defaults (src/mastra/routes.ts).
+ * unset falls back to the avatar's own voice if it has one (src/avatar/characters), and
+ * then to the coach server's defaults (src/mastra/routes.ts).
  */
 
 export type VoiceConfig = {
-  /** ElevenLabs voice id; empty = the server's default voice */
+  /** ElevenLabs voice id; empty = the avatar's own voice, else the server's default */
   voiceId: string;
   /** ElevenLabs model id; empty = the server's default model */
   modelId: string;
@@ -47,12 +48,16 @@ export function saveVoiceConfig(config: VoiceConfig) {
   }
 }
 
-/** The body for POST /coach/speak: the line plus whatever the settings override. */
-export function speechRequest(text: string, config: VoiceConfig = loadVoiceConfig()) {
-  const { voiceId, modelId, tune, stability, similarityBoost, style, speed, useSpeakerBoost } = config;
+/**
+ * The body for POST /coach/speak: the line plus whatever the settings override.
+ * `ownVoiceId` is the voice of the avatar speaking, used when the settings name none.
+ */
+export function speechRequest(text: string, ownVoiceId?: string, config: VoiceConfig = loadVoiceConfig()) {
+  const { modelId, tune, stability, similarityBoost, style, speed, useSpeakerBoost } = config;
+  const voiceId = config.voiceId.trim() || ownVoiceId;
   return {
     text,
-    ...(voiceId.trim() ? { voiceId: voiceId.trim() } : {}),
+    ...(voiceId ? { voiceId } : {}),
     ...(modelId.trim() ? { modelId: modelId.trim() } : {}),
     ...(tune ? { voiceSettings: { stability, similarityBoost, style, speed, useSpeakerBoost } } : {}),
   };

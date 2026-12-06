@@ -134,6 +134,18 @@ export interface MelissaHandle {
    * frame with her pulling hand's page position so the thing can follow it.
    */
   tow(from: PagePoint, to: PagePoint, onMove: (hand: PagePoint) => void): Promise<void>;
+  /**
+   * Show the walk: parallel bars pop up in her zone and she walks through them and back;
+   * resolves when the bars are gone (a newer order cuts it short).
+   */
+  walkBars(opts?: { ms?: number }): Promise<void>;
+  /**
+   * Jump on something: she leaps onto the top of `target` (its box, read every frame, so she
+   * rides it down if it is squashed under her), bounces on it `bounces` times (3 by default)
+   * with `onLand(n)` called at each landing (n = 1 for the first), then hops off beside it.
+   * Resolves once she is off it.
+   */
+  stomp(target: () => PageRect | null, onLand: (n: number) => void, opts?: { bounces?: number }): Promise<void>;
   /** wander and fidget on her own between tasks (on by default) */
   setIdle(on: boolean): void;
 }

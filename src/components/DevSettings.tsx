@@ -1,4 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { CHARACTERS, SHARED_MOVES, chooseCharacter, useCharacter, type Character } from '@/avatar/characters';
+import { AvatarRig, now } from '@/avatar/rig';
 import { VOICE_DEFAULTS, loadVoiceConfig, saveVoiceConfig, type VoiceConfig } from '@/avatar/voiceConfig';
 
 /** ElevenLabs models worth comparing, most expressive last. Any other id can be typed in. */
@@ -16,11 +18,13 @@ const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 
 /**
- * Developer settings for the coach's voice: a side panel on /live that opens and closes
- * with the "s" key (Escape also closes it). Changes save as you make them and apply to
- * the next line Melissa says, so you can tweak, press Speak, and compare by ear.
+ * Developer settings for the coach's avatar and voice: a side panel on /live that opens and
+ * closes with the "s" key (Escape also closes it). Picking an avatar swaps it at once, and
+ * its moves can be tried from here. Voice changes save as you make them and apply to the
+ * next line the coach says, so you can tweak, press Speak, and compare by ear.
  */
-export function DevSettings({ onSpeak }: { onSpeak: (text: string) => void }) {
+export function DevSettings({ onSpeak, onMove }: { onSpeak: (text: string) => void; onMove: (move: string) => void }) {
+  const character = useCharacter();
   const [open, setOpen] = useState(false);
   const [config, setConfig] = useState(loadVoiceConfig);
   const [text, setText] = useState(SAMPLE);
@@ -69,11 +73,53 @@ export function DevSettings({ onSpeak }: { onSpeak: (text: string) => void }) {
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4">
-        <Field label="Voice ID" hint="From your ElevenLabs voice library. Blank uses the server default.">
+        <fieldset>
+          <legend className="mb-1 font-medium">Avatar</legend>
+          <div className="grid grid-cols-3 gap-2">
+            {CHARACTERS.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => chooseCharacter(c.id)}
+                aria-pressed={c === character}
+                className={`rounded-2xl border-2 px-1 pt-1 pb-1.5 text-xs leading-tight transition ${
+                  c === character ? 'border-tide bg-tide-soft font-medium' : 'border-panel-edge bg-panel hover:border-frost'
+                }`}
+              >
+                <Portrait character={c} />
+                {c.label}
+              </button>
+            ))}
+          </div>
+          <span className="mt-1 block text-sm text-ink-soft">
+            {character.voiceId ? `${character.name} has a voice of their own.` : 'Speaks in the default coach voice.'}
+          </span>
+        </fieldset>
+
+        <fieldset>
+          <legend className="mb-1 font-medium">Moves</legend>
+          <div className="flex flex-wrap gap-1.5">
+            {[...character.moves, ...SHARED_MOVES].map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onMove(m.id)}
+                className="rounded-full border border-panel-edge bg-panel px-3 py-1 text-sm transition hover:border-tide hover:bg-tide-soft"
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
+        <Field
+          label="Voice ID"
+          hint={`From your ElevenLabs voice library. Blank uses ${character.voiceId ? `${character.name}'s own voice` : 'the server default'}.`}
+        >
           <input
             value={config.voiceId}
             onChange={(e) => update({ voiceId: e.target.value })}
-            placeholder={server?.voiceId ?? 'Server default'}
+            placeholder={character.voiceId ?? server?.voiceId ?? 'Server default'}
             spellCheck={false}
             className={`${input} font-mono`}
           />
@@ -144,7 +190,7 @@ export function DevSettings({ onSpeak }: { onSpeak: (text: string) => void }) {
           </label>
         </fieldset>
 
-        <Field label="Test line" hint="Ctrl+Enter speaks it. Errors from ElevenLabs show under Melissa.">
+        <Field label="Test line" hint="Ctrl+Enter speaks it. Errors from ElevenLabs show under the avatar.">
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -180,6 +226,20 @@ export function DevSettings({ onSpeak }: { onSpeak: (text: string) => void }) {
 
 const input =
   'w-full rounded-xl border border-panel-edge bg-white px-3 py-2 text-sm text-ink focus-visible:outline-2 focus-visible:outline-tide';
+
+/** A still of an avatar for the picker: drawn by its own rig, standing at rest. */
+function Portrait({ character }: { character: Character }) {
+  const pose = (root: SVGGElement | null) => {
+    if (root) new AvatarRig(root, character.shape, { x: 0, y: 0, scale: 1 }, character.animate?.(root)).update(0, now());
+  };
+  return (
+    <svg viewBox="-125 -150 250 250" className="mx-auto h-16 w-16" aria-hidden="true">
+      <g ref={pose}>
+        <character.Art />
+      </g>
+    </svg>
+  );
+}
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
