@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode, Ref } from 'react';
+import { Children, Fragment, isValidElement, type CSSProperties, type ReactNode, type Ref } from 'react';
 import type { ExerciseMove, PlanCard } from '@/coach/liveDebriefTypes';
 
 /**
@@ -82,8 +82,8 @@ export function PlanPanel({ ref, title, exercises, active, done = [], className,
 
 // ------------------------------------------------------------------ card
 
-/** active: Melissa is showing it. idle: nothing is being shown, so every pictogram ticks over slowly.
- *  rest: another card is being shown, hold the key pose. done: already shown. */
+/** active: Melissa is showing it. idle: nothing is being shown yet (the plan is being introduced).
+ *  rest: another card is being shown. done: already shown. Only an active card's pictogram moves. */
 type CardState = 'active' | 'idle' | 'rest' | 'done';
 
 function Card({ card, index, week, state }: { card: PlanCard; index: number; week: boolean[]; state: CardState }) {
@@ -291,15 +291,20 @@ function WeekGrid({ exercises, weeks, active }: { exercises: PlanCard[]; weeks: 
 //
 // A little figure on a 120 x 120 stage with the floor at y = 104: dark head and trunk, Melissa's
 // floating hands, one ordinary leg and one prosthetic leg in her colours (blue socket, pylon, red
-// trainer). Every part is drawn standing straight; joints are nested <g>s that rotate about their
-// rest position, so a chain rooted at a planted foot keeps that foot planted.
+// trainer). Every part is drawn standing straight; joints nest and turn about their rest position,
+// so a chain rooted at a planted foot keeps that foot planted.
 //
-// Motion is CSS only. Each joint carries its poses as custom properties (--p0, --p1, ...) and one
-// of four shared keyframe templates steps through them, so there is one timeline per pictogram:
+// Built to be cheap over the live 3D canvas (Firefox, integrated GPU). A joint is an HTML <div>
+// the size of the stage holding small static <svg> layers, not an SVG <g>: transforms on HTML
+// boxes animate on the compositor, where transforms inside an SVG repaint it on the main thread
+// every frame. Only the card Melissa is showing animates; every other card has no animation at
+// all and simply sits in its key pose (the inline transform).
+//
+// Motion is CSS only: each joint lists its poses and one of four timelines steps through them
 //   ab   two poses, held at each end          abc  centre, one side (held), other side
 //   k4   four evenly spaced poses             k8   eight evenly spaced poses
-// --d is the loop length and --k the point in the loop that reads best as a still (the key pose):
-// animations start there (negative delay), so a paused card shows it.
+// as plain keyframes written once at module load (KEYFRAMES). --d is the loop length and --k the
+// point in the loop where the key pose falls: the loop starts there, so nothing jumps on activation.
 
 const INK = '#3b4252';
 const LEG = '#4c566a';
@@ -314,20 +319,119 @@ const HAND_FAR = '#6aa5b8';
 type Template = 'ab' | 'abc' | 'k4' | 'k8';
 type Limb = 'pros' | 'sound' | 'far';
 
+/** the part of the stage that is shown: x, y, side */
+const VIEW = [2.5, 3, 115] as const;
+const VIEW_BOX = `${VIEW[0]} ${VIEW[1]} ${VIEW[2]} ${VIEW[2]}`;
+// stage units as percentages of the pictogram box, so nothing depends on how big the card draws it
+const pct = (v: number) => `${+((v / VIEW[2]) * 100).toFixed(3)}%`;
+const origin = ([x, y]: [number, number]) => `${pct(x - VIEW[0])} ${pct(y - VIEW[1])}`;
 const rot = (...deg: number[]) => deg.map((d) => `rotate(${d}deg)`);
-const mov = (...by: [number, number][]) => by.map(([x, y]) => `translate(${x}px, ${y}px)`);
+const mov = (...by: [number, number][]) => by.map(([x, y]) => `translate(${pct(x)}, ${pct(y)})`);
 
-/** A joint: its children turn (or slide) about `at` through the poses `p`. */
+/** each timeline: which pose is the key pose, and where each pose sits in the loop */
+const TIMELINES: Record<Template, { key: number; stops: [at: string, pose: number][] }> = {
+  ab: { key: 1, stops: [['0%, 8%', 0], ['46%, 64%', 1], ['100%', 0]] },
+  abc: { key: 1, stops: [['0%, 4%', 0], ['28%, 48%', 1], ['72%, 84%', 2], ['100%', 0]] },
+  k4: { key: 1, stops: [['0%, 100%', 0], ['25%', 1], ['50%', 2], ['75%', 3]] },
+  k8: { key: 2, stops: [['0%, 100%', 0], ['12.5%', 1], ['25%', 2], ['37.5%', 3], ['50%', 4], ['62.5%', 5], ['75%', 6], ['87.5%', 7]] },
+};
+
+/** one @keyframes rule per distinct joint motion, named pp-m0, pp-m1, ... */
+const MOTIONS = new Map<string, string>();
+const KEYFRAMES: string[] = [];
+function motion(t: Template, p: string[]): string {
+  const id = `${t}|${p.join('|')}`;
+  let name = MOTIONS.get(id);
+  if (!name) {
+    name = `pp-m${MOTIONS.size}`;
+    MOTIONS.set(id, name);
+    KEYFRAMES.push(`@keyframes ${name} { ${TIMELINES[t].stops.map(([at, pose]) => `${at} { transform: ${p[pose]}; }`).join(' ')} }`);
+  }
+  return name;
+}
+
+/**
+ * The children of a joint, as layers: runs of SVG shapes are wrapped in one <svg> each, and the
+ * joints between them (HTML boxes) stay where they are, so the drawing order is the reading order.
+ */
+function layers(children: ReactNode): ReactNode[] {
+  const out: ReactNode[] = [];
+  let run: ReactNode[] = [];
+  const flush = () => {
+    if (!run.length) return;
+    out.push(
+      <svg key={`s${out.length}`} className="pp-part" viewBox={VIEW_BOX}>
+        {run}
+      </svg>,
+    );
+    run = [];
+  };
+  const visit = (nodes: ReactNode) => {
+    for (const child of Children.toArray(nodes)) {
+      if (!isValidElement<{ children?: ReactNode }>(child)) continue;
+      if (child.type === Fragment) visit(child.props.children);
+      else if (child.type === J || child.type === G || child.type === Ticks) {
+        flush();
+        out.push(child);
+      } else run.push(child);
+    }
+  };
+  visit(children);
+  flush();
+  return out;
+}
+
+/** A joint: its children turn (or slide) about `at` through the poses `p`. At rest it shows the key pose. */
 function J({ t, at, p, children }: { t: Template; at?: [number, number]; p: string[]; children: ReactNode }) {
-  const style: Vars = {};
-  if (at) style.transformOrigin = `${at[0]}px ${at[1]}px`;
-  p.forEach((pose, i) => {
-    style[`--p${i}`] = pose;
-  });
+  const style: Vars = { transform: p[TIMELINES[t].key], '--a': motion(t, p) };
+  if (at) style.transformOrigin = origin(at);
   return (
-    <g className={`pp-j pp-${t}`} style={style}>
-      {children}
-    </g>
+    <div className="pp-j" style={style}>
+      {layers(children)}
+    </div>
+  );
+}
+
+/** A fixed placement: its children are turned, moved or scaled about `at` once and for all. */
+function G({ at, tf, children }: { at?: [number, number]; tf: string; children: ReactNode }) {
+  return (
+    <div className="pp-g" style={{ transform: tf, transformOrigin: at ? origin(at) : undefined }}>
+      {layers(children)}
+    </div>
+  );
+}
+
+// The hold timer around the balance figure: a ring of twelve ticks that light up one after the
+// other. Each lit tick is a tiny HTML box fading in (opacity only), because the two smoother ways
+// were measured to be costly in Firefox: animating a stroke's dash offset repaints the whole ring,
+// and turning an arc out from behind a clip needs a new mask every frame.
+const TICKS = 12;
+const TICK_STEP = 240 / TICKS; // the ring runs from -120 to +120 degrees about (60, 58), radius 48
+const TICKS_LIT = 8; // at rest
+const TICK_KEYFRAMES = Array.from({ length: TICKS }, (_, i) => {
+  const on = ((i + 0.5) / TICKS) * 86;
+  return `@keyframes pp-tick${i} { 0%, ${on.toFixed(1)}% { opacity: 0; } ${(on + 2).toFixed(1)}%, 96% { opacity: 1; } 100% { opacity: 0; } }`;
+});
+function Ticks() {
+  return (
+    <>
+      {Array.from({ length: TICKS }, (_, i) => {
+        // drawn lying across the top of the ring, then turned into place about the ring's centre
+        const style: Vars = {
+          left: pct(60 - 5.4 - VIEW[0]),
+          top: pct(10 - 2.5 - VIEW[1]),
+          width: pct(10.8),
+          height: pct(5),
+          transformOrigin: `50% ${(50.5 / 5) * 100}%`,
+          transform: `rotate(${-120 + (i + 0.5) * TICK_STEP}deg)`,
+          opacity: i < TICKS_LIT ? 1 : 0,
+          '--a': `pp-tick${i}`,
+          // start the loop where exactly the resting ticks are lit, whatever the figure's own key pose
+          '--k': (((TICKS_LIT + 0.1) / TICKS) * 86) / 100,
+        };
+        return <div key={i} className="pp-tick" style={style} />;
+      })}
+    </>
   );
 }
 
@@ -423,8 +527,8 @@ function Cue({ d, dashed, soft }: { d: string; dashed?: boolean; soft?: boolean 
 
 const FLOOR = <line x1={7} y1={105.1} x2={113} y2={105.1} stroke={LEG} strokeOpacity={0.3} strokeWidth={1.8} strokeLinecap="round" />;
 
-/** shrink a tall pose about the middle of the floor so it stays on the stage */
-const scaled = (s: number) => `translate(60 104) scale(${s}) translate(-60 -104)`;
+/** the middle of the floor: tall poses are shrunk about it so they stay on the stage */
+const GROUND: [number, number] = [60, 104];
 
 function Squat() {
   // both ankles planted: shins tip forward, thighs fold back, the trunk leans in and the hands reach out to balance
@@ -468,9 +572,11 @@ function Balance() {
   return (
     <>
       {FLOOR}
-      <path d="M18.4 82 A48 48 0 1 1 101.6 82" fill="none" stroke={LEG} strokeOpacity={0.14} strokeWidth={5} strokeLinecap="round" />
-      <path className="pp-a pp-fill" d="M18.4 82 A48 48 0 1 1 101.6 82" pathLength={100} fill="none" stroke="var(--cat-deep)" strokeWidth={5} strokeLinecap="round" strokeDasharray="100 100" />
-      <g transform={scaled(0.88)}>
+      {Array.from({ length: TICKS }, (_, i) => (
+        <rect key={i} x={54.6} y={7.5} width={10.8} height={5} rx={2.5} fill={LEG} fillOpacity={0.16} transform={`rotate(${-120 + (i + 0.5) * TICK_STEP} 60 58)`} />
+      ))}
+      <Ticks />
+      <G at={GROUND} tf="scale(0.88)">
         <J t="k4" at={[55.5, 104]} p={rot(-1.6, 1.4, -2.2, 1.8)}>
           <J t="k4" at={[66.5, 52]} p={rot(-38, -43, -36, -41)}>
             <Thigh x={66.5} kind="sound" />
@@ -488,7 +594,7 @@ function Balance() {
             <Hand x={90} y={43} />
           </J>
         </J>
-      </g>
+      </G>
     </>
   );
 }
@@ -501,7 +607,7 @@ function HeelRaise() {
   return (
     <>
       {FLOOR}
-      <g transform={scaled(0.92)}>
+      <G at={GROUND} tf="scale(0.92)">
         <path d="M70 104 H46 L49.2 91.6 Z" fill="var(--cat)" fillOpacity={0.75} />
         <J t="ab" at={[66.5, 104]} p={foot}>
           <Foot x={52.5} kind="far" />
@@ -522,7 +628,7 @@ function HeelRaise() {
         </J>
         {/* heels come up */}
         <Cue d="M33 103 V84 M28.4 89.2 L33 84 L37.6 89.2" />
-      </g>
+      </G>
     </>
   );
 }
@@ -602,18 +708,18 @@ function WeightShift() {
       </J>
       <Foot x={48} kind="pros" front />
       <Foot x={72} kind="sound" front />
-      <g transform="rotate(8.5 48 96)">
+      <G at={[48, 96]} tf="rotate(8.5deg)">
         <J t="abc" at={[48, 96]} p={lean}>
           <Thigh x={48} kind="pros" />
           <Shank x={48} kind="pros" />
         </J>
-      </g>
-      <g transform="rotate(-8.5 72 96)">
+      </G>
+      <G at={[72, 96]} tf="rotate(-8.5deg)">
         <J t="abc" at={[72, 96]} p={lean}>
           <Thigh x={72} kind="sound" />
           <Shank x={72} kind="sound" />
         </J>
-      </g>
+      </G>
       <J t="abc" p={body}>
         <Trunk x={60} front />
         <Hand x={38} y={49} />
@@ -636,24 +742,24 @@ function Stretch() {
       <path d="M72 74 L65.8 92.1 A19 19 0 0 0 90.9 76 Z" fill="var(--cat)" fillOpacity={0.5} />
       <Cue d="M61.9 104 A32 32 0 0 0 103.8 77.3" dashed soft />
       {/* everything below is drawn standing with the hip at (60, 52), then moved onto the seat */}
-      <g transform="translate(-10 22)">
-        <g transform="rotate(-90 55 52)">
+      <G tf={mov([-10, 22])[0]}>
+        <G at={[55, 52]} tf="rotate(-90deg)">
           <Thigh x={55} kind="far" />
-          <g transform="rotate(90 55 74)">
+          <G at={[55, 74]} tf="rotate(90deg)">
             <Shank x={55} kind="far" />
             <Foot x={55} kind="far" />
-          </g>
-        </g>
+          </G>
+        </G>
         <Trunk x={60} />
-        <g transform="rotate(-90 60 52)">
+        <G at={[60, 52]} tf="rotate(-90deg)">
           <J t="ab" at={[60, 74]} p={rot(108, 6)}>
             <Foot x={60} kind="pros" />
             <Shank x={60} kind="pros" />
           </J>
           <Thigh x={60} kind="pros" />
-        </g>
+        </G>
         <Hand x={70} y={47} />
-      </g>
+      </G>
     </>
   );
 }
@@ -664,12 +770,12 @@ function StepUp() {
   return (
     <>
       {FLOOR}
-      <g transform={scaled(0.86)}>
+      <G at={GROUND} tf="scale(0.86)">
         <rect x={62} y={88} width={44} height={16.6} rx={2.4} fill="#fff" stroke={LEG} strokeOpacity={0.55} strokeWidth={1.8} />
         <line x1={62.9} y1={88.9} x2={105.1} y2={88.9} stroke="var(--cat)" strokeWidth={2.6} strokeLinecap="round" />
         <Cue d="M28 86 C28 62 40 52 52 52 M46.6 47.6 L52.6 52 L46.6 56.4" dashed />
         {/* in here the top of the box is the usual floor line (y = 104) */}
-        <g transform="translate(16 -16)">
+        <G tf={mov([16, -16])[0]}>
           <Foot x={60} kind="pros" />
           <J t="ab" at={[60, 96]} p={rot(6.25, 0)}>
             <J t="ab" at={[60, 74]} p={rot(-82.85, 0)}>
@@ -695,16 +801,16 @@ function StepUp() {
             </J>
             <Shank x={60} kind="pros" />
           </J>
-        </g>
-      </g>
+        </G>
+      </G>
     </>
   );
 }
 
-/** loop length (s), key pose (fraction of the loop) and drawing for each move */
+/** loop length (s), where in the loop the key pose falls, and the drawing for each move */
 const PICTOGRAMS: Record<ExerciseMove, { d: number; k: number; draw: () => ReactNode }> = {
   squat: { d: 3.4, k: 0.55, draw: Squat },
-  balance: { d: 6, k: 0.62, draw: Balance },
+  balance: { d: 6, k: 0.25, draw: Balance },
   'heel-raise': { d: 2.8, k: 0.55, draw: HeelRaise },
   'side-step': { d: 5.2, k: 0.25, draw: SideStep },
   march: { d: 2.3, k: 0.25, draw: March },
@@ -713,14 +819,23 @@ const PICTOGRAMS: Record<ExerciseMove, { d: number; k: number; draw: () => React
   'step-up': { d: 3.6, k: 0.55, draw: StepUp },
 };
 
+// Write every joint's keyframes now, before the stylesheet below is assembled: the drawings are
+// plain element trees, so walking them once finds each <J> without rendering anything.
+(function collect(node: ReactNode) {
+  for (const child of Children.toArray(node)) {
+    if (!isValidElement<{ t: Template; p: string[]; children?: ReactNode }>(child)) continue;
+    if (child.type === J) motion(child.props.t, child.props.p);
+    collect(child.props.children);
+  }
+})(Object.values(PICTOGRAMS).map((pic) => pic.draw()));
+
 function Pictogram({ move }: { move: ExerciseMove }) {
   const pic = PICTOGRAMS[move] ?? PICTOGRAMS.squat;
-  const Draw = pic.draw;
   const timing: Vars = { '--d': `${pic.d}s`, '--k': pic.k };
   return (
-    <svg viewBox="2.5 3 115 115" className="pp-fig" style={timing} data-move={move} aria-hidden="true">
-      <Draw />
-    </svg>
+    <div className="pp-fig" style={timing} data-move={move} aria-hidden="true">
+      {layers(pic.draw())}
+    </div>
   );
 }
 
@@ -750,7 +865,9 @@ const CSS = `
   border-radius: 26px;
   background: var(--pp-canvas);
   color: var(--pp-ink);
-  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.5) inset, 0 30px 70px -18px rgb(0 0 0 / 0.6), 0 6px 18px -6px rgb(0 0 0 / 0.35);
+  /* No box-shadow anywhere on the panel, only borders: a moving pictogram makes Firefox redraw the
+     panel around it every frame, over the live 3D canvas, and shadows were most of that cost. */
+  border: 1px solid rgb(255 255 255 / 0.6);
   font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
   line-height: 1.25;
   text-align: left;
@@ -759,7 +876,7 @@ const CSS = `
 
 /* the left edge is a rail with a grip, like the pull of a drawer */
 .pp-rail {
-  flex: 0 0 24px;
+  flex: 0 0 23px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -774,7 +891,7 @@ const CSS = `
   background:
     radial-gradient(circle, #fff 1.5px, transparent 1.9px) center / 10px 10px repeat-y,
     #98a4b9;
-  box-shadow: 0 1px 0 #fff, 0 0 0 1px rgb(46 52 64 / 0.1);
+  border: 1px solid rgb(46 52 64 / 0.12);
 }
 
 .pp-body {
@@ -785,7 +902,7 @@ const CSS = `
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 14px 12px 12px 10px;
+  padding: 13px 11px 11px 10px;
 }
 
 .pp-head {
@@ -795,7 +912,7 @@ const CSS = `
   justify-content: space-between;
   gap: 12px;
   padding: 0 2px 0 4px;
-  animation: pp-fade 0.45s ease-out both;
+  animation: pp-fade 0.45s ease-out backwards;
 }
 .pp-head-text { min-width: 0; }
 .pp-title {
@@ -834,16 +951,13 @@ const CSS = `
   min-height: 134px;
   /* no taller than the stacked layout can fill at this panel width */
   max-height: calc(73cqw + 152px);
-  --pp-play: paused;
-  --pp-slow: 1;
-  animation: pp-enter 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+  /* backwards only: once in, nothing is left holding the slot on an animated layer */
+  animation: pp-enter 0.55s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   animation-delay: calc(140ms + var(--i) * 85ms);
 }
-.pp-slot[data-state='active'] { --pp-play: running; }
-.pp-slot[data-state='idle'] { --pp-play: running; --pp-slow: 2.4; }
 
 .pp-card {
-  --tile: clamp(86px, min(46cqw, calc(100cqw - 190px), calc(100cqh - 44px)), 200px);
+  --tile: clamp(86px, min(46cqw, calc(100cqw - 190px), calc(100cqh - 50px)), 200px);
   position: relative;
   height: 100%;
   display: grid;
@@ -852,22 +966,24 @@ const CSS = `
   grid-template-areas: 'tile name' 'tile how' 'tile dose' 'tile why';
   column-gap: 12px;
   row-gap: 4px;
-  padding: 10px 12px 10px 10px;
+  padding: 9px 11px 9px 9px;
   border-radius: 20px;
   background: #fff;
-  box-shadow: 0 0 0 1px var(--pp-edge), 0 1px 2px rgb(46 52 64 / 0.06);
-  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.35s, background-color 0.35s;
+  border: 1px solid var(--pp-edge);
+  outline: 2px solid transparent;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.35s;
 }
 .pp-slot[data-state='active'] .pp-card {
   transform: translate(-5px, -1px);
-  box-shadow: 0 0 0 3px var(--pp-tide), 0 14px 28px -10px rgb(46 52 64 / 0.5);
+  border-color: var(--pp-tide);
+  outline-color: var(--pp-tide);
 }
-.pp-slot[data-state='done'] .pp-card { background: #f6f8fb; box-shadow: 0 0 0 1px var(--pp-edge); }
+.pp-slot[data-state='done'] .pp-card { background: #f6f8fb; }
 .pp-slot[data-state='done'] .pp-name,
 .pp-slot[data-state='done'] .pp-how,
 .pp-slot[data-state='done'] .pp-dose,
 .pp-slot[data-state='done'] .pp-why { opacity: 0.62; }
-.pp-slot[data-state='done'] .pp-fig { opacity: 0.8; filter: saturate(0.6); }
+.pp-slot[data-state='done'] .pp-fig { opacity: 0.66; }
 
 .pp-tile {
   grid-area: tile;
@@ -881,9 +997,12 @@ const CSS = `
   padding-bottom: 6px;
   border-radius: 13px;
   background: color-mix(in srgb, var(--cat) 17%, #fff);
-  overflow: hidden;
 }
-.pp-fig { display: block; width: 100%; aspect-ratio: 1; flex: 0 1 auto; min-height: 0; transition: opacity 0.35s, filter 0.35s; }
+/* the stage: square, and a paint boundary so its moving layers never dirty anything outside it */
+.pp-fig { position: relative; flex: none; width: 100%; aspect-ratio: 1; contain: layout paint; pointer-events: none; transition: opacity 0.35s; }
+.pp-j, .pp-g, .pp-part { position: absolute; inset: 0; }
+.pp-tick { position: absolute; border-radius: 99px; background: var(--cat-deep); }
+.pp-part { display: block; width: 100%; height: 100%; overflow: visible; }
 .pp-cat {
   flex: none;
   padding: 2px 8px 2.5px;
@@ -893,26 +1012,26 @@ const CSS = `
   font-size: 10.5px;
   font-weight: 700;
   line-height: 1.2;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--cat) 45%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cat) 45%, #fff);
 }
 
 .pp-status {
   position: absolute;
   top: 5px;
   left: 5px;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   display: grid;
   place-items: center;
 }
 .pp-status > svg { position: relative; width: 62%; height: 62%; }
-.pp-status-live { background: #fff; box-shadow: 0 0 0 2px var(--pp-tide); }
-.pp-status-done { background: #7fa267; box-shadow: 0 0 0 2px #fff; }
+.pp-status-live { background: #fff; border: 2px solid var(--pp-tide); }
+.pp-status-done { background: #7fa267; border: 2px solid #fff; }
 .pp-status-done > svg { width: 72%; height: 72%; }
 .pp-ping {
   position: absolute;
-  inset: 0;
+  inset: -2px;
   border-radius: 50%;
   background: var(--pp-tide);
   animation: pp-ping 2s ease-out infinite;
@@ -991,7 +1110,7 @@ const CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
   transform: rotate(2.5deg);
-  box-shadow: 0 0 0 2px var(--pp-canvas), 0 2px 5px rgb(46 52 64 / 0.25);
+  border: 2px solid var(--pp-canvas);
 }
 
 /* tight cards: one line each of how-to and why, no day count */
@@ -1007,7 +1126,7 @@ const CSS = `
 }
 /* roomier rows: bigger type */
 @container ppcard (min-height: 200px) and (min-width: 300px) {
-  .pp-card { row-gap: 6px; padding: 12px 14px 12px 12px; }
+  .pp-card { row-gap: 6px; padding: 11px 13px 11px 11px; }
   .pp-name { font-size: 17px; }
   .pp-how { font-size: 13px; -webkit-line-clamp: 3; }
   .pp-dose-glyph { width: 48px; height: 48px; }
@@ -1022,7 +1141,7 @@ const CSS = `
     grid-template-areas: 'name name' 'tile dose' 'how how' 'why why';
     column-gap: 16px;
     row-gap: 8px;
-    padding: 13px 14px 12px;
+    padding: 12px 13px 11px;
   }
   .pp-name { margin: 0 0 1px 2px; font-size: clamp(17px, 5.6cqw, 20px); }
   .pp-how { margin-left: 2px; font-size: 13px; -webkit-line-clamp: 2; }
@@ -1034,7 +1153,7 @@ const CSS = `
   .pp-week { flex-direction: column; flex-wrap: nowrap; align-items: flex-start; row-gap: 4px; height: auto; overflow: visible; }
   .pp-week-dots { width: min(84px, 100%); height: 10px; }
   .pp-why { font-size: 12.5px; }
-  .pp-status { width: 30px; height: 30px; top: 7px; left: 7px; }
+  .pp-status { width: 32px; height: 32px; top: 7px; left: 7px; }
 }
 
 /* a wide, short panel: cards side by side, each as a poster */
@@ -1043,50 +1162,15 @@ const CSS = `
   .pp-slot { flex: 1 1 0; min-height: 300px; max-height: 440px; }
 }
 
-/* pictogram joints: one loop per figure, started at its key pose */
-.pp-j, .pp-a {
-  animation-duration: calc(var(--d) * var(--pp-slow));
-  animation-delay: calc(var(--d) * var(--pp-slow) * var(--k) * -1);
-  animation-iteration-count: infinite;
-  animation-timing-function: ease-in-out;
-  animation-play-state: var(--pp-play);
+/* Pictogram joints move only on the card being shown, each on its own compositor layer.
+   Everywhere else they have no animation at all and rest in their key pose (inline transform). */
+.pp-slot[data-state='active'] .pp-j {
+  animation: var(--a) var(--d) ease-in-out calc(var(--d) * var(--k) * -1) infinite;
+  will-change: transform;
 }
-.pp-ab { animation-name: pp-ab; }
-.pp-abc { animation-name: pp-abc; }
-.pp-k4 { animation-name: pp-k4; }
-.pp-k8 { animation-name: pp-k8; }
-.pp-fill { animation-name: pp-fill; animation-timing-function: linear; }
-
-@keyframes pp-ab {
-  0%, 8% { transform: var(--p0); }
-  46%, 64% { transform: var(--p1); }
-  100% { transform: var(--p0); }
-}
-@keyframes pp-abc {
-  0%, 4% { transform: var(--p0); }
-  28%, 48% { transform: var(--p1); }
-  72%, 84% { transform: var(--p2); }
-  100% { transform: var(--p0); }
-}
-@keyframes pp-k4 {
-  0%, 100% { transform: var(--p0); }
-  25% { transform: var(--p1); }
-  50% { transform: var(--p2); }
-  75% { transform: var(--p3); }
-}
-@keyframes pp-k8 {
-  0%, 100% { transform: var(--p0); }
-  12.5% { transform: var(--p1); }
-  25% { transform: var(--p2); }
-  37.5% { transform: var(--p3); }
-  50% { transform: var(--p4); }
-  62.5% { transform: var(--p5); }
-  75% { transform: var(--p6); }
-  87.5% { transform: var(--p7); }
-}
-@keyframes pp-fill {
-  0% { stroke-dashoffset: 100; }
-  90%, 100% { stroke-dashoffset: 0; }
+.pp-slot[data-state='active'] .pp-tick {
+  animation: var(--a) var(--d) linear calc(var(--d) * var(--k) * -1) infinite;
+  will-change: opacity;
 }
 @keyframes pp-enter {
   from { opacity: 0; transform: translateX(34px); }
@@ -1106,6 +1190,8 @@ const CSS = `
   .pp-card, .pp-fig, .pp-grid-row { transition: none; }
   .pp-ping { animation: none; opacity: 0; }
   /* every figure holds its key pose */
-  .pp-j, .pp-a { animation-play-state: paused; }
+  .pp-slot[data-state='active'] .pp-j, .pp-slot[data-state='active'] .pp-tick { animation: none; will-change: auto; }
 }
+${KEYFRAMES.join('\n')}
+${TICK_KEYFRAMES.join('\n')}
 `;
