@@ -37,6 +37,9 @@ process.on('SIGTERM', () => stop(0))
 // other two carry on.
 if (await listening(POSE_PORT)) {
   console.log(`[dev] pose server: already running on 127.0.0.1:${POSE_PORT}, using that one`)
+} else if (process.platform === 'darwin' && !process.env.LOCKSTEP_POSE_SERVER) {
+  // Apple Silicon tracks faster in the browser (WebGPU) than OpenVINO does on its CPU
+  console.log('[dev] pose server: not started on macOS (the browser\'s WebGPU is faster there); "npm run pose" or LOCKSTEP_POSE_SERVER=1 starts it')
 } else if (spawnSync('uv', ['--version'], { stdio: 'ignore', shell: win }).status !== 0) {
   console.log('[dev] pose server: not started (uv is not installed: https://docs.astral.sh/uv/), tracking will run in the browser')
 } else if (!stopping) {
