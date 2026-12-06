@@ -19,4 +19,10 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    // each avatar keeps its drawing beside how it moves, so these files export more than
+    // components; editing one reloads the page instead of hot-swapping it
+    files: ['src/avatar/characters/*.tsx'],
+    rules: { 'react-refresh/only-export-components': 'off' },
+  },
 ])
