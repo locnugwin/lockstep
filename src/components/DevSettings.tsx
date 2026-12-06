@@ -1,6 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { CHARACTERS, SHARED_MOVES, chooseCharacter, useCharacter, type Character } from '@/avatar/characters';
 import { AvatarRig, now } from '@/avatar/rig';
+import { CAPTURE_SECONDS, getWalkSeconds, onWalkSeconds, setWalkSeconds } from '@/coach/liveCoach';
 import { VOICE_DEFAULTS, loadVoiceConfig, saveVoiceConfig, type VoiceConfig } from '@/avatar/voiceConfig';
 
 /** ElevenLabs models worth comparing, most expressive last. Any other id can be typed in. */
@@ -18,13 +19,16 @@ const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 
 /**
- * Developer settings for the coach's avatar and voice: a side panel on /live that opens and
- * closes with the "s" key (Escape also closes it). Picking an avatar swaps it at once, and
- * its moves can be tried from here. Voice changes save as you make them and apply to the
+ * Developer settings for the walk and the coach's avatar and voice: a side panel on /live that
+ * opens and closes with the "s" key (Escape also closes it). The walk length applies to the
+ * next walk. Picking an avatar swaps it at once, and its moves can be tried from here. Voice changes save as you make them and apply to the
  * next line the coach says, so you can tweak, press Speak, and compare by ear.
  */
 export function DevSettings({ onSpeak, onMove }: { onSpeak: (text: string) => void; onMove: (move: string) => void }) {
   const character = useCharacter();
+  const walkSeconds = useSyncExternalStore(onWalkSeconds, getWalkSeconds);
+  // what is typed, which may be blank or half-written; a valid number is saved as it is typed
+  const [walkText, setWalkText] = useState(() => String(getWalkSeconds()));
   const [open, setOpen] = useState(false);
   const [config, setConfig] = useState(loadVoiceConfig);
   const [text, setText] = useState(SAMPLE);
@@ -73,6 +77,23 @@ export function DevSettings({ onSpeak, onMove }: { onSpeak: (text: string) => vo
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4">
+        <Field label="Walk length (seconds)" hint={`Applies to the next walk. Default ${CAPTURE_SECONDS}; under about 10 is too short to review.`}>
+          <input
+            type="number"
+            min={1}
+            step={1}
+            inputMode="decimal"
+            value={walkText}
+            onChange={(e) => {
+              setWalkText(e.target.value);
+              const n = Number(e.target.value);
+              if (e.target.value.trim() && Number.isFinite(n) && n >= 1) setWalkSeconds(n);
+            }}
+            onBlur={() => setWalkText(String(walkSeconds))}
+            className={`${input} font-mono`}
+          />
+        </Field>
+
         <fieldset>
           <legend className="mb-1 font-medium">Avatar</legend>
           <div className="grid grid-cols-3 gap-2">
@@ -214,7 +235,11 @@ export function DevSettings({ onSpeak, onMove }: { onSpeak: (text: string) => vo
         </button>
         <button
           type="button"
-          onClick={() => update(VOICE_DEFAULTS)}
+          onClick={() => {
+            update(VOICE_DEFAULTS);
+            setWalkSeconds(CAPTURE_SECONDS);
+            setWalkText(String(CAPTURE_SECONDS));
+          }}
           className="rounded-full border-2 border-tide px-5 py-2.5 font-medium transition hover:bg-tide-soft"
         >
           Reset

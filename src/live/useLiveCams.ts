@@ -19,7 +19,7 @@ export { buildCapture };
 /**
  * The cameras of the /live page: two of them, started without being asked, both tracked on the
  * native pose server (in the browser when it isn't running), feeding the live 3D body and the
- * 30 s capture.
+ * timed capture.
  *
  *   pickCameras     which device is camera 1 (the laptop) and camera 2 (the phone)
  *   makeFakeWalker  ?fake=1 / ?fake=2: a synthetic walker instead of cameras, for testing
@@ -1171,7 +1171,7 @@ export class LiveCamEngine {
 
 /**
  * Two cameras, started on mount and released on unmount, tracked natively, with the live
- * two-view pose feed and the 30 s capture. `?fake=1` (one view) or `?fake=2` in the page URL
+ * two-view pose feed and the timed capture. `?fake=1` (one view) or `?fake=2` in the page URL
  * swaps the cameras for a synthetic walker; `&stumble=1` trips it 12 s into a capture.
  */
 export function useLiveCams(opts: { limb?: Limb } = {}): LiveCams {
