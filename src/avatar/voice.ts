@@ -1,7 +1,8 @@
 /**
  * The coach's voice in the browser: asks the coach server (POST /coach/speak, which calls
- * ElevenLabs) for a line of speech in the voice set up in the developer settings, plays
- * it, and reports how loud it is right now so the avatar's mouth and hands can move with it.
+ * ElevenLabs) for a line of speech in the voice set up in the developer settings (or else
+ * the avatar's own), plays it, and reports how loud it is right now so the avatar's mouth
+ * and hands can move with it.
  *
  * Decoded lines are kept in memory (keyed by the text and the voice settings), so a line
  * that was prefetched, or said before, starts at once.
@@ -31,7 +32,8 @@ export type Voice = {
 /** how many decoded lines to keep */
 const CACHE_LINES = 40;
 
-export function createVoice(): Voice {
+/** `ownVoiceId`: the ElevenLabs voice of the avatar speaking, when it has one of its own. */
+export function createVoice(ownVoiceId?: string): Voice {
   let ctx: AudioContext | null = null;
   let analyser: AnalyserNode | null = null;
   let gain: GainNode | null = null;
@@ -58,7 +60,7 @@ export function createVoice(): Voice {
   }
 
   function load(text: string): Promise<AudioBuffer> {
-    const request = speechRequest(text);
+    const request = speechRequest(text, ownVoiceId);
     const key = JSON.stringify(request);
     const hit = cache.get(key);
     if (hit) {
