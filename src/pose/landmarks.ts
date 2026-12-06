@@ -1,3 +1,5 @@
+import type { Limb } from './limb'
+
 // MediaPipe Pose landmark indices (subject's own left/right).
 export const LM = {
   L_SHOULDER: 11,
@@ -44,6 +46,8 @@ export interface Recording {
   createdAt: number
   /** Known prosthetic side, if any (pre-selects the 3D rig). */
   prostheticSide?: Side
+  /** Prosthetic side and amputation level, when the person is known (drives gait analysis). */
+  limb?: Limb
 }
 
 /** Interior angle at b (degrees) for the 3D points a-b-c. */

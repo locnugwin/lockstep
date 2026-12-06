@@ -65,7 +65,7 @@ export default function TwoViewPanel({ onRecording }: Props) {
         const aspect = video.videoWidth / video.videoHeight
         const { frames } = cleanupClip(raw, aspect, {
           labelTrust: 0.3,
-          prostheticKnee: aboveKnee === 'none' ? undefined : aboveKnee,
+          limb: aboveKnee === 'none' ? undefined : { side: aboveKnee, level: 'transfemoral' },
         })
         tracks[view] = { frames: frames as RawFrame[], fps: FPS, aspect }
       }

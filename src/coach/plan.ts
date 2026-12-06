@@ -41,7 +41,7 @@ export const DEMO_PLAN: TrainingPlan = {
       howTo: 'Band looped around the foot. Press into the band to straighten the knee (pointing the foot), then return slowly.',
       dose: { sets: 3, reps: 15 },
       daysPerWeek: 5,
-      addresses: ['nearFallEvents', 'stanceTimeSI', 'prostheticStancePct'],
+      addresses: ['stanceKneeGiveWay', 'nearFallEvents', 'stanceTimeSI', 'prostheticStancePct'],
     },
     {
       id: 'band-knee-flexion',
@@ -50,7 +50,7 @@ export const DEMO_PLAN: TrainingPlan = {
       howTo: 'Band anchored the other way. Pull against it to bend the knee (foot toward the shin), then return slowly.',
       dose: { sets: 3, reps: 15 },
       daysPerWeek: 5,
-      addresses: ['swingTimeSI', 'circumductionRatio', 'vaultingRatio', 'hipHikeDeg'],
+      addresses: ['swingKneeFlexionRatio', 'swingTimeSI', 'circumductionRatio', 'vaultingRatio', 'hipHikeDeg'],
     },
     {
       id: 'knee-range-stretch',
@@ -59,7 +59,7 @@ export const DEMO_PLAN: TrainingPlan = {
       howTo: 'Gently take the knee to the end of its bend, hold, then to the end of its straightening, hold.',
       dose: { sets: 2, holdSeconds: 30 },
       daysPerWeek: 7,
-      addresses: ['swingTimeSI', 'circumductionRatio', 'vaultingRatio'],
+      addresses: ['swingKneeFlexionRatio', 'swingTimeSI', 'circumductionRatio', 'vaultingRatio'],
     },
     {
       id: 'band-side-steps',
@@ -95,7 +95,7 @@ export const DEMO_PLAN: TrainingPlan = {
       howTo: 'Next to a counter for support. Stand on the prosthetic side and hold.',
       dose: { sets: 3, holdSeconds: 20 },
       daysPerWeek: 4,
-      addresses: ['swayIndex', 'nearFallEvents', 'prostheticStancePct'],
+      addresses: ['stanceKneeGiveWay', 'swayIndex', 'nearFallEvents', 'prostheticStancePct'],
     },
     {
       id: 'even-steps',

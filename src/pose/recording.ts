@@ -1,5 +1,6 @@
 import { cleanupClip, rigidBones, type CleanupStats, type Lm, type RawFrame } from './cleanup'
-import type { Point, Recording, Side } from './landmarks'
+import type { Point, Recording } from './landmarks'
+import type { Limb } from './limb'
 import { liftClip } from './rtmpose'
 
 /** knees + ankles */
@@ -11,7 +12,8 @@ export interface BuildOptions {
   aspect: number
   /** true when world landmarks are lifted from 2-D (RTMPose); false for MediaPipe's own 3-D */
   lifted: boolean
-  prostheticKnee?: Side
+  /** prosthetic leg and amputation level, if any */
+  limb?: Limb
 }
 
 /**
@@ -34,7 +36,7 @@ export function buildRecording(
   })
   const { frames: clean, stats } = cleanupClip(gated, opts.aspect, {
     labelTrust: opts.lifted ? 0.3 : 0.002,
-    prostheticKnee: opts.prostheticKnee,
+    limb: opts.limb,
   })
   let worlds: (Lm[] | null)[] = clean.map((f) => f.world)
   if (opts.lifted) {
@@ -57,7 +59,7 @@ export function buildRecording(
           .map((f) => ({ t: f.t, world: f.w.map((p) => [p.x, p.y, p.z, p.visibility] as Point) }))
   const recording =
     frames.length > 5
-      ? { frames, duration: frames[frames.length - 1].t, createdAt: Date.now(), prostheticSide: opts.prostheticKnee }
+      ? { frames, duration: frames[frames.length - 1].t, createdAt: Date.now(), prostheticSide: opts.limb?.side, limb: opts.limb }
       : null
   return { clean, stats, recording }
 }

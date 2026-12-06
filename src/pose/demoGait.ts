@@ -9,8 +9,14 @@ export interface DemoOptions {
   seconds?: number
   fps?: number
   cadence?: number // steps per minute
-  /** Simulate a transfemoral prosthesis on this side: circumduction, hip hike, stiff knee. */
+  /** Simulate a prosthesis on this side: circumduction, hip hike, stiff knee. */
   prostheticSide?: Side
+  /** peak knee bend (°) in swing on the prosthetic side; the sound side bends ~62° */
+  prostheticSwingKneeDeg?: number
+  /** times (s) the prosthetic knee gives way mid-stance, for testing the debrief */
+  giveWayAt?: number[]
+  /** turn around (walk back the other way) every this many seconds */
+  turnEvery?: number
 }
 
 const THIGH = 0.44
@@ -18,7 +24,15 @@ const SHIN = 0.42
 const HIP_HALF_WIDTH = 0.09
 const deg = (d: number) => (d * Math.PI) / 180
 
-export function makeDemoRecording({ seconds = 6, fps = 30, cadence = 104, prostheticSide }: DemoOptions = {}): Recording {
+export function makeDemoRecording({
+  seconds = 6,
+  fps = 30,
+  cadence = 104,
+  prostheticSide,
+  prostheticSwingKneeDeg = 32,
+  giveWayAt = [],
+  turnEvery,
+}: DemoOptions = {}): Recording {
   const strideHz = cadence / 120 // one stride = two steps
   const frames: PoseFrame[] = []
 
@@ -40,7 +54,9 @@ export function makeDemoRecording({ seconds = 6, fps = 30, cadence = 104, prosth
       // hip flexion: +ve = thigh forward. ~+25° at heel strike, ~-12° at toe-off.
       const hipFlex = deg(6 + 19 * Math.cos(2 * Math.PI * phase) * (pro ? 0.8 : 1))
       // knee flexion: loading bump in stance, big peak in swing (much smaller for a prosthetic knee)
-      const kneeFlex = deg((pro ? 4 : 15) * stanceBump + (pro ? 32 : 62) * swing)
+      // a give-way: an extra bend for ~0.3 s while standing on the leg
+      const giveWay = pro && phase < 0.6 ? giveWayAt.reduce((m, g) => Math.max(m, Math.exp(-(((t - g) / 0.1) ** 2))), 0) : 0
+      const kneeFlex = deg((pro ? 4 : 15) * stanceBump + (pro ? prostheticSwingKneeDeg : 62) * swing + 28 * giveWay)
 
       const zSide = side === 'left' ? 1 : -1 // left side further from camera (+z)
       // hip hike on the swing side of a prosthetic user
@@ -80,6 +96,12 @@ export function makeDemoRecording({ seconds = 6, fps = 30, cadence = 104, prosth
       pts[l.heel] = heel
       pts[l.toe] = toe
     }
+    // walking back the other way: the whole body turns 180° about the vertical
+    if (turnEvery && Math.floor(t / turnEvery) % 2 === 1) 
+      for (const p of pts) {
+        p[0] = -p[0]
+        p[2] = -p[2]
+      }
     frames.push({ t, world: pts })
   }
   return { frames, duration: seconds, createdAt: Date.now(), prostheticSide }

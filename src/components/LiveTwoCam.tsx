@@ -124,7 +124,10 @@ export default function LiveTwoCam({ onRecording }: Props) {
         const legVis = [25, 26, 27, 28].reduce((s, i) => s + f.img![i].visibility, 0) / 4
         return legVis < MIN_LEG_VIS ? { t: f.t, img: null, world: null } : f
       })
-      const { frames } = cleanupClip(grid, L.aspect[v], { labelTrust: 0.3, prostheticKnee: L.knee })
+      const { frames } = cleanupClip(grid, L.aspect[v], {
+        labelTrust: 0.3,
+        limb: L.knee && { side: L.knee, level: 'transfemoral' },
+      })
       tracks[v] = { frames: frames as RawFrame[], fps: FPS, aspect: L.aspect[v] }
       L.frames[v] = []
     }

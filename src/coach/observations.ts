@@ -1,15 +1,17 @@
 import { PLAYBOOK } from './playbook';
-import { SIDE_SPECIFIC, type CameraStatus, type FocusArea, type MetricKey, type MetricSnapshot, type Side } from './types';
+import { SIDE_SPECIFIC, type AmputationLevel, type CameraStatus, type FocusArea, type MetricKey, type MetricSnapshot, type Side } from './types';
 
 export const MIN_CONFIDENCE = 0.6;
 
-const LABELS: Record<MetricKey, { label: string; unit: string }> = {
+export const LABELS: Record<MetricKey, { label: string; unit: string }> = {
   stepLengthSI: { label: 'difference in step length between legs', unit: '%' },
   walkingSpeed: { label: 'walking speed', unit: 'm/s' },
   cadence: { label: 'steps per minute', unit: 'steps/min' },
   stanceTimeSI: { label: 'difference in standing time between legs', unit: '%' },
   prostheticStancePct: { label: 'share of each stride spent on the prosthetic leg', unit: '%' },
   swingTimeSI: { label: 'difference in swing time between legs', unit: '%' },
+  swingKneeFlexionRatio: { label: 'knee bend in swing on the prosthetic side, compared with the other knee', unit: '×' },
+  stanceKneeGiveWay: { label: 'times the prosthetic knee gave way while standing on it', unit: 'count' },
   trunkLeanLateralDeg: { label: 'sideways lean toward the prosthetic side', unit: '°' },
   trunkLeanForwardDeg: { label: 'forward lean', unit: '°' },
   hipHikeDeg: { label: 'hip lift on the prosthetic side', unit: '°' },
@@ -25,15 +27,15 @@ const LABELS: Record<MetricKey, { label: string; unit: string }> = {
 const AREA_METRICS: Record<FocusArea, MetricKey[]> = {
   stepLength: ['stepLengthSI'],
   walkingSpeed: ['walkingSpeed', 'cadence'],
-  stancePhase: ['stanceTimeSI', 'prostheticStancePct'],
-  swingPhase: ['swingTimeSI'],
+  stancePhase: ['stanceTimeSI', 'prostheticStancePct', 'stanceKneeGiveWay'],
+  swingPhase: ['swingTimeSI', 'swingKneeFlexionRatio'],
   compensations: ['trunkLeanLateralDeg', 'trunkLeanForwardDeg', 'hipHikeDeg', 'circumductionRatio', 'vaultingRatio', 'stepWidthRatio'],
   stability: ['stepTimeCV', 'hesitationCount', 'nearFallEvents', 'swayIndex'],
 };
 
 const NEEDS_VIEW: Partial<Record<MetricKey, 'side' | 'front'>> = {
   stepLengthSI: 'side', walkingSpeed: 'side', cadence: 'side', stanceTimeSI: 'side', prostheticStancePct: 'side',
-  swingTimeSI: 'side', trunkLeanForwardDeg: 'side', vaultingRatio: 'side',
+  swingTimeSI: 'side', trunkLeanForwardDeg: 'side', vaultingRatio: 'side', swingKneeFlexionRatio: 'side', stanceKneeGiveWay: 'side',
   trunkLeanLateralDeg: 'front', hipHikeDeg: 'front', circumductionRatio: 'front', stepWidthRatio: 'front',
 };
 
@@ -54,8 +56,9 @@ export type AreaObservation = {
   notable: { title: string; plainLanguage: string; cue: string; mayBeHelpfulBecause?: string }[];
 };
 
-function isNotable(metric: MetricKey, value: number) {
+export function isNotable(metric: MetricKey, value: number, level: AmputationLevel) {
   for (const entry of PLAYBOOK) {
+    if (entry.levels && !entry.levels.includes(level)) continue;
     for (const n of entry.notable) {
       if (n.metric !== metric) continue;
       if (n.comparator === 'gt' ? value > n.threshold : value < n.threshold) return entry;
@@ -64,7 +67,7 @@ function isNotable(metric: MetricKey, value: number) {
   return null;
 }
 
-export function observe(snapshot: MetricSnapshot | undefined, side: Side | null): AreaObservation[] {
+export function observe(snapshot: MetricSnapshot | undefined, side: Side | null, level: AmputationLevel = 'unknown'): AreaObservation[] {
   return (Object.keys(AREA_METRICS) as FocusArea[]).map((area) => {
     const readings: Reading[] = [];
     const notable = new Map<string, AreaObservation['notable'][number]>();
@@ -84,7 +87,7 @@ export function observe(snapshot: MetricSnapshot | undefined, side: Side | null)
         });
         continue;
       }
-      const entry = isNotable(metric, r.value);
+      const entry = isNotable(metric, r.value, level);
       readings.push({ metric, ...meta, value: r.value, confidence: r.confidence, status: entry ? 'notable' : 'typical' });
       if (entry && !notable.has(entry.id)) {
         notable.set(entry.id, { title: entry.title, plainLanguage: entry.plainLanguage, cue: entry.cues[0], mayBeHelpfulBecause: entry.mayBeHelpfulBecause });
@@ -98,9 +101,14 @@ export function observe(snapshot: MetricSnapshot | undefined, side: Side | null)
 }
 
 // change over the session
-const HIGHER_IS_BETTER = new Set<MetricKey>(['walkingSpeed', 'cadence', 'prostheticStancePct']);
-// about the same
+export const HIGHER_IS_BETTER = new Set<MetricKey>(['walkingSpeed', 'cadence', 'prostheticStancePct', 'swingKneeFlexionRatio']);
+// about the same: under 10% relative change, or under these absolute amounts
 const MEANINGFUL = 0.1;
+const MEANINGFUL_ABS: Partial<Record<MetricKey, number>> = {
+  stepLengthSI: 3, stanceTimeSI: 3, swingTimeSI: 3, prostheticStancePct: 2, walkingSpeed: 0.05, cadence: 3,
+  swingKneeFlexionRatio: 0.05, trunkLeanLateralDeg: 2, trunkLeanForwardDeg: 2, hipHikeDeg: 2, circumductionRatio: 0.05,
+  vaultingRatio: 0.01, stepWidthRatio: 0.1, stepTimeCV: 0.02, swayIndex: 0.02,
+};
 
 export type MetricChange = {
   metric: MetricKey;
@@ -126,7 +134,7 @@ export function changesOverSession(first: MetricSnapshot | undefined, latest: Me
       label: LABELS[metric].label,
       start: a.value,
       now: b.value,
-      direction: Math.abs(rel) < MEANINGFUL ? 'about-the-same' : better ? 'improving' : 'changed',
+      direction: Math.abs(rel) < MEANINGFUL || Math.abs(b.value - a.value) < (MEANINGFUL_ABS[metric] ?? 0) ? 'about-the-same' : better ? 'improving' : 'changed',
     });
   }
   return out;

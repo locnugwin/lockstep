@@ -1,4 +1,5 @@
 import { LEG } from './landmarks'
+import { LIMB_GEOMETRY, type Limb } from './limb'
 
 /**
  * Offline clean-up of a whole clip of MediaPipe output, using hindsight:
@@ -86,16 +87,12 @@ export interface CleanupOptions {
    */
   labelTrust?: number
   /**
-   * Leg with an above-knee (transfemoral) prosthesis. Pose models place that knee at the
-   * bottom of the socket, where an anatomical knee would be; the prosthesis actually bends at
-   * its mechanical joint, lower down. On ProGait (clinician-checked labels) the offset is a
-   * steady ~0.17 shin lengths along the thigh line, so we move the knee there.
+   * The prosthetic leg and amputation level. Where the level puts the bending knee somewhere
+   * other than where pose models look for it (transfemoral), the knee point is moved there;
+   * see LIMB_GEOMETRY.
    */
-  prostheticKnee?: 'left' | 'right'
+  limb?: Limb
 }
-
-/** knee shift for an above-knee prosthesis, in shin lengths along the hip→knee direction */
-export const PROSTHETIC_KNEE_SHIFT = 0.17
 
 export function cleanupClip(
   raw: RawFrame[],
@@ -183,8 +180,9 @@ export function cleanupClip(
   }
 
   // ---- 5. prosthetic knee centre ------------------------------------------------------------
-  if (opts.prostheticKnee) {
-    const l = LEG[opts.prostheticKnee]
+  const kneeShift = opts.limb ? LIMB_GEOMETRY[opts.limb.level].kneeShift : 0
+  if (opts.limb && kneeShift > 0) {
+    const l = LEG[opts.limb.side]
     for (const f of frames)
       for (const key of ['img', 'world'] as const) {
         const p = f[key]
@@ -196,7 +194,7 @@ export function cleanupClip(
         const thigh = Math.hypot((knee.x - hip.x) * sx, knee.y - hip.y, key === 'world' ? knee.z - hip.z : 0)
         const shin = Math.hypot((ankle.x - knee.x) * sx, ankle.y - knee.y, key === 'world' ? ankle.z - knee.z : 0)
         if (thigh < 1e-6) continue
-        const k = (PROSTHETIC_KNEE_SHIFT * shin) / thigh
+        const k = (kneeShift * shin) / thigh
         p[l.knee] = {
           ...knee,
           x: knee.x + (knee.x - hip.x) * k,

@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import type { AmputationLevel } from '../pose/limb';
+
+export type { AmputationLevel };
 
 // metrics
 
@@ -13,6 +16,9 @@ export const METRIC_KEYS = [
   'prostheticStancePct', // % spent on prosthetic leg
   // swing phase w/ side view
   'swingTimeSI', // % difference in swing time
+  // knee w/ side view
+  'swingKneeFlexionRatio', // peak swing knee bend, prosthetic ÷ sound side
+  'stanceKneeGiveWay', // prosthetic knee giving way while standing on it
   // compensation patterns
   'trunkLeanLateralDeg', // front view (lean toward prosthetic side)
   'trunkLeanForwardDeg', // side view (leaning forward)
@@ -36,6 +42,8 @@ export const SIDE_SPECIFIC: ReadonlySet<MetricKey> = new Set([
   'hipHikeDeg',
   'circumductionRatio',
   'vaultingRatio',
+  'swingKneeFlexionRatio',
+  'stanceKneeGiveWay',
 ]);
 
 export const metricValueSchema = z.object({
@@ -76,11 +84,8 @@ export type Side = 'left' | 'right';
 export type Profile = {
   userId: string;
   firstName: string;
-  /**
-   * rotationplasty: the ankle is turned 180° and works as the knee, so on that side the
-   * "knee" bends by ankle motion (plantarflexion straightens it, dorsiflexion bends it).
-   */
-  amputationLevel: 'transfemoral' | 'transtibial' | 'rotationplasty' | 'unknown';
+  /** drives knee tracking, which playbook readings apply, and the coach's framing (see pose/limb) */
+  amputationLevel: AmputationLevel;
   /** side-specific feedback is hidden while this is null */
   prostheticSide: Side | null;
   prosthesis: string | null;
@@ -95,6 +100,8 @@ export type PlaybookEntry = {
   id: string;
   title: string;
   area: FocusArea;
+  /** amputation levels this reading applies to; omit for all */
+  levels?: AmputationLevel[];
   plainLanguage: string;
   // thresholds, unfortunately i am not a clinician
   notable: { metric: MetricKey; comparator: 'gt' | 'lt'; threshold: number }[];

@@ -23,7 +23,7 @@ export const getGaitObservationsTool = createTool({
       view: range.latest?.view ?? null,
       measuredAt: range.latest?.ts ?? null,
       steps: range.latest?.steps ?? null,
-      areas: observe(range.latest, profile?.prostheticSide ?? null),
+      areas: observe(range.latest, profile?.prostheticSide ?? null, profile?.amputationLevel),
     };
   },
 });

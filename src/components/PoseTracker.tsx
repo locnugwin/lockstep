@@ -168,7 +168,7 @@ export default function PoseTracker({ onRecording }: Props) {
     const { recording: rec } = buildRecording(frames, {
       aspect: L.recMeta.aspect,
       lifted: L.recMeta.lifted,
-      prostheticKnee: L.recMeta.knee,
+      limb: L.recMeta.knee && { side: L.recMeta.knee, level: 'transfemoral' },
     })
     if (rec) onRecording(rec)
   }, [onRecording])
@@ -230,7 +230,7 @@ export default function PoseTracker({ onRecording }: Props) {
       const { clean, stats, recording: rec } = buildRecording(raw, {
         aspect: W / H,
         lifted: !!model.estimator.toWorld,
-        prostheticKnee: aboveKnee === 'none' ? undefined : aboveKnee,
+        limb: aboveKnee === 'none' ? undefined : { side: aboveKnee, level: 'transfemoral' },
       })
       const a: Analysis = { raw, clean, stats, fps: ANALYSIS_FPS }
       analysisRef.current = { a, view: analysisRef.current.view }
