@@ -1,15 +1,54 @@
 import type { Lm, RawFrame } from '../pose/cleanup';
 import type { Point, Recording } from '../pose/landmarks';
 import { GIVE_WAY_DEG, analyzeGait } from './gait';
+import { words } from './liveDebrief';
 
 /**
- * The coach during the 30 s capture on /live. Everything here runs in the browser with no
+ * The coach during the timed capture on /live. Everything here runs in the browser with no
  * model in the loop: lines are written ahead of time, and safety comes from the same gait
  * analysis the debrief uses, run on the last few seconds.
  */
 
+/** how long the walk lasts unless the developer settings say otherwise */
 export const CAPTURE_SECONDS = 30;
 export const COUNTDOWN_SECONDS = 3;
+
+// ---------- how long the walk is ----------
+
+const WALK_KEY = 'lockstep.walkSeconds';
+const walkListeners = new Set<() => void>();
+let walkSeconds: number | null = null;
+
+const validSeconds = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 1 ? v : CAPTURE_SECONDS);
+
+/** The length of the walk in seconds: set in the developer settings on /live, kept in this browser. */
+export function getWalkSeconds(): number {
+  if (walkSeconds === null) {
+    try {
+      walkSeconds = validSeconds(JSON.parse(localStorage.getItem(WALK_KEY) ?? 'null'));
+    } catch {
+      walkSeconds = CAPTURE_SECONDS;
+    }
+  }
+  return walkSeconds;
+}
+
+/** Applies to the next walk; one already under way keeps the length it started with. */
+export function setWalkSeconds(seconds: number) {
+  walkSeconds = validSeconds(seconds);
+  try {
+    localStorage.setItem(WALK_KEY, JSON.stringify(walkSeconds));
+  } catch {
+    // storage unavailable (private window): the setting still applies until reload
+  }
+  for (const fn of walkListeners) fn();
+}
+
+/** for useSyncExternalStore */
+export function onWalkSeconds(fn: () => void) {
+  walkListeners.add(fn);
+  return () => void walkListeners.delete(fn);
+}
 
 // ---------- getting in position ----------
 
@@ -54,8 +93,8 @@ export function checkPosition(img: Lm[] | null): PositionCheck {
 export const lines = {
   hello: (name: string) => `Hi ${name}! Turn on your camera and stand where it can see you from head to toe.`,
   /** said when Melissa is tapped: who she is, then what to do */
-  intro: (name: string) => [
-    `Hi ${name}! I'm Melissa, your walking coach. We're going to take a thirty second walk together.`,
+  intro: (name: string, seconds = CAPTURE_SECONDS) => [
+    `Hi ${name}! I'm Melissa, your walking coach. We're going to take a ${words(seconds)} second walk together.`,
     "Step back until I can see all of you in the cameras, head to toe. When you're in frame and ready, give me a big thumbs up.",
   ],
   ready: "Perfect, I can see all of you. Give me a thumbs up when you're ready to walk.",
@@ -82,13 +121,23 @@ export const lines = {
   go: 'Go ahead and walk, nice and natural, at your usual pace. Turn around whenever you need to.',
   /** the start of the walk on /live (the demo has already explained it) */
   off: 'Off you go! Nice and natural, and turn around whenever you need to.',
-  /** said at these seconds into the capture */
-  during: [
-    { at: 9, text: 'Looking good. Keep that steady rhythm.' },
-    { at: 16, text: "Halfway there. You're doing great." },
-    { at: 23, text: 'Nice and tall through your chest.' },
-    { at: 27, text: 'Last few steps.' },
-  ],
+  /**
+   * Said at these seconds into a capture of `seconds`: spread over the walk as they are over
+   * thirty seconds, with the last one three seconds from the end. A walk too short to fit
+   * them all drops the ones that would crowd the start or each other.
+   */
+  during: (seconds = CAPTURE_SECONDS) => {
+    const k = seconds / CAPTURE_SECONDS;
+    const all = [
+      { at: Math.round(9 * k), text: 'Looking good. Keep that steady rhythm.' },
+      { at: Math.round(16 * k), text: "Halfway there. You're doing great." },
+      { at: Math.round(23 * k), text: 'Nice and tall through your chest.' },
+      { at: seconds - 3, text: 'Last few steps.' },
+    ];
+    const kept: typeof all = [];
+    for (const d of all) if (d.at >= 3 && d.at - (kept[kept.length - 1]?.at ?? -99) >= 4) kept.push(d);
+    return kept;
+  },
   done: (name: string) => `And stop. Great work, ${name}! Give me a moment to look at that walk.`,
   /** the end of the walk on /live: short, the replay comes up while she says it */
   wrap: (name: string) => `And stop! Lovely work, ${name}. Let's look at it together.`,
