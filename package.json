@@ -12,6 +12,7 @@
     "postinstall": "node scripts/fetch-models.mjs"
   },
   "dependencies": {
+    "@elevenlabs/elevenlabs-js": "^2.81.0",
     "@mastra/core": "^1.87.0",
     "@mastra/duckdb": "^1.19.3",
     "@mastra/libsql": "^1.33.0",
