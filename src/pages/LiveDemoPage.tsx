@@ -71,6 +71,8 @@ const rectOf = (el: HTMLElement | null): PageRect | null => {
   return { x: b.left, y: b.top, w: b.width, h: b.height };
 };
 
+/** her side of the page: she stands a little way up it rather than on its bottom edge */
+const homeZone = (home: PageRect): PageRect => ({ ...home, h: home.h * (home.h > home.w * 1.5 ? 0.9 : 1) });
 /** height kept free at the bottom of the 3D view for the step dots and Next */
 const NEXT_BAR = 72;
 /** room for the plan panel on the right of the 3D view */
@@ -126,7 +128,7 @@ export default function LiveDemoPage() {
   const [where, setWhere] = useState<'home' | 'sim'>('home');
   const [plan, setPlan] = useState<{ title: string; exercises: PlanCard[] } | null>(null);
   const [panelIn, setPanelIn] = useState(false);
-  const zone = where === 'home' ? home : simZone(simRect, panelIn);
+  const zone = where === 'home' ? homeZone(home) : simZone(simRect, panelIn);
 
   // ---------- her voice ----------
   const [muted, setMuted] = useState(false);
@@ -288,7 +290,18 @@ export default function LiveDemoPage() {
         const f = step.focus;
         s?.setView(f.view, f.side);
         s?.play([f.t0, f.t1], 0.5);
-        m.pointAt(() => sim.current?.project(f.part, f.side) ?? null, { avoid: bodyBox });
+        // project() hands back one of a few reused points, and bodyBox() uses them all up: keep our own copy
+        const spot = { x: 0, y: 0 };
+        m.pointAt(
+          () => {
+            const at = sim.current?.project(f.part, f.side);
+            if (!at) return null;
+            spot.x = at.x;
+            spot.y = at.y;
+            return spot;
+          },
+          { avoid: bodyBox },
+        );
         const spoken = say(step.say);
         // the sore spot lights up once her hand is on it; a moment worth freezing is frozen after one slow pass
         await sleep(650);
@@ -500,7 +513,7 @@ export default function LiveDemoPage() {
     setRecording(null);
     go('ready');
     const box = rectOf(homeRef.current);
-    if (box) await melissa.current?.setZone(box, { hop: true });
+    if (box) await melissa.current?.setZone(homeZone(box), { hop: true });
     setWhere('home');
     void say(lines.again);
   }, [go, say, cams]);
@@ -546,7 +559,9 @@ export default function LiveDemoPage() {
       {/* Melissa's side of the page: only background. She is drawn on a layer above everything. */}
       <div ref={homeRef} className="h-[32%] shrink-0 md:h-full md:w-1/3" />
 
-      <div ref={columnRef} className="flex min-h-0 min-w-0 flex-1 flex-col p-3 md:p-5 md:pl-0">
+      <div className="flex min-h-0 min-w-0 flex-1 p-3 md:p-5 md:pl-0">
+       {/* (measured without the padding, so the camera tiles come out square) */}
+       <div ref={columnRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* the two cameras: fold away when the walk is over */}
         <div
           className={`relative flex shrink-0 justify-center gap-3 transition-[height,opacity,margin] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${review ? 'pointer-events-none opacity-0' : 'mb-3 opacity-100'}`}
@@ -607,6 +622,7 @@ export default function LiveDemoPage() {
             </div>
           )}
         </div>
+       </div>
       </div>
 
       {/* this week's plan: she drags it in from the right edge */}

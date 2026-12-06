@@ -1381,7 +1381,9 @@ export class MelissaRig {
     this.zy = zone.y;
     this.zw = Math.max(1, zone.w);
     this.zh = Math.max(1, zone.h);
-    const s = (this.base = clamp(Math.min(this.zw / 330, this.zh / 430), 0.42, 1.1));
+    // a tall column all to herself (her side of the page) lets her be bigger than a shared stage does
+    const cap = this.zh > this.zw * 1.3 ? 1.4 : 1.1;
+    const s = (this.base = clamp(Math.min(this.zw / 330, this.zh / 430), 0.42, cap));
     const side = Math.min(this.zw / 2, 100 * s + 6);
     this.ax0 = this.zx + side;
     this.ax1 = this.zx + this.zw - side;
