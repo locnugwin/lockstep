@@ -1,13 +1,13 @@
 import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type Ref } from 'react';
 import { useCharacter } from '@/avatar/characters';
 import { LiveBody } from '@/avatar/characters/parts';
-import { BAR_FAR_K, BAR_FAR_Y, BAR_NEAR_K, BAR_NEAR_Y, BAR_POST, BAR_RAIL, BAR_SLANT, MelissaRig, now } from '@/avatar/rig';
+import { BAR_FAR_K, BAR_FAR_Y, BAR_NEAR_K, BAR_NEAR_Y, BAR_POST, BAR_RAIL, BAR_SLANT, SockieRig, now } from '@/avatar/rig';
 import { createVoice } from '@/avatar/voice';
 import { createSpeaker, readingTime, silentSpeaker, type Speaker } from '@/coach/voice';
-import type { MelissaHandle, PagePoint, PageRect } from '@/live/types';
+import type { SockieHandle, PagePoint, PageRect } from '@/live/types';
 
 /**
- * Melissa, the coach: the socket from the Lockstep logo on a long pylon, in a red trainer, with
+ * Sockie, the coach: the socket from the Lockstep logo on a long pylon, in a red trainer, with
  * two floating hands. She is not in a box: she is drawn on a see-through layer over the whole
  * page and roams the `zone` her parent gives her (src/avatar/rig.ts moves her). Only her body
  * takes clicks; everything under the layer stays usable.
@@ -20,12 +20,12 @@ import type { MelissaHandle, PagePoint, PageRect } from '@/live/types';
  * own animator and moves come along.
  */
 
-type MelissaProps = {
-  ref?: Ref<MelissaHandle>;
+type SockieProps = {
+  ref?: Ref<SockieHandle>;
   /** the part of the page she lives in; keep it up to date as the layout changes */
   zone: PageRect;
   onTap?: () => void;
-  /** a quiet prompt above her head while she is not speaking, e.g. "Tap Melissa to say hello" */
+  /** a quiet prompt above her head while she is not speaking, e.g. "Tap Sockie to say hello" */
   hint?: string | null;
   className?: string;
 };
@@ -170,7 +170,7 @@ class Caption {
   }
 
   /** every animation frame: the caption sits just above her head, clear of what she points at */
-  frame(dt: number, rig: MelissaRig, vw: number, vh: number) {
+  frame(dt: number, rig: SockieRig, vw: number, vh: number) {
     const t = now();
     const x = rig.capX;
     const y = rig.capY;
@@ -237,11 +237,11 @@ type Speech = {
   live: Speaker | null;
 };
 
-export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaProps) {
+export function Sockie({ ref, zone, onTap, hint = null, className }: SockieProps) {
   const layerRef = useRef<SVGSVGElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const hintRef = useRef<HTMLDivElement>(null);
-  const rigRef = useRef<MelissaRig | null>(null);
+  const rigRef = useRef<SockieRig | null>(null);
   const captionRef = useRef<Caption | null>(null);
   const speech = useRef<Speech>({ turn: 0, settle: null, timer: undefined, wake: null, muted: false, backup: null, live: null });
   // standing orders from the parent, kept here so they outlive a rebuilt rig (React's strict mode remounts once)
@@ -252,19 +252,19 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
     zone: null,
   });
   const character = useCharacter();
-  // Melissa herself is drawn here, part by part (the pylon telescopes, the trainer's heel lifts)
-  const herself = character.id === 'melissa';
+  // Sockie herself is drawn here, part by part (the pylon telescopes, the trainer's heel lifts)
+  const herself = character.id === 'sockie';
   const voice = useMemo(() => createVoice(character.voiceId), [character.voiceId]);
   const [firstZone] = useState(zone);
   const clip = useId();
 
   // the rig and the caption: built once, redrawn every frame
   useEffect(() => {
-    const rig = new MelissaRig(
+    const rig = new SockieRig(
       layerRef.current!,
       orders.current.zone ?? firstZone,
       { w: window.innerWidth, h: window.innerHeight },
-      character.id === 'melissa' ? undefined : character,
+      character.id === 'sockie' ? undefined : character,
     );
     rig.setIdle(orders.current.idle);
     rig.pointAt(orders.current.point, orders.current.avoid);
@@ -415,7 +415,7 @@ export function Melissa({ ref, zone, onTap, hint = null, className }: MelissaPro
       settle?.();
     }
 
-    const handle: MelissaHandle = {
+    const handle: SockieHandle = {
       speak(text, opts) {
         hush();
         const line = text.trim();

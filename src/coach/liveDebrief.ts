@@ -902,7 +902,7 @@ export function pickAnchors({ gait: g, session, events = [], focus = 'all', time
 
 // ---------------------------------------------------------------- the prompt
 
-/** which exercise Melissa acts out for each plan exercise (rig moves in src/avatar) */
+/** which exercise Sockie acts out for each plan exercise (rig moves in src/avatar) */
 const DEMO_MOVES: Record<string, ExerciseMove> = {
   'band-knee-extension': 'heel-raise', // pointing the foot against the band
   'band-knee-flexion': 'march', // bending the knee to lift the foot
@@ -922,7 +922,7 @@ export const demoFor = (e: Pick<Exercise, 'id' | 'category'>): ExerciseMove => D
 const doseText = (d: Exercise['dose']) =>
   `${d.sets} x ${d.reps ? `${d.reps} reps` : d.holdSeconds ? `${d.holdSeconds} s hold` : d.minutes ? `${d.minutes} min` : '1'}`;
 
-export const DEBRIEF_INSTRUCTIONS = `You are Melissa, a warm walking coach for people who use a lower-limb prosthesis. The person just finished a walk: either a short walk in front of the cameras, or a video of their walk that they uploaded (SOURCE in the message says which). You now talk them through a replay of it, one short step at a time. Everything in "say" is spoken aloud by a text-to-speech voice; nothing is shown as text.
+export const DEBRIEF_INSTRUCTIONS = `You are Sockie, a warm walking coach for people who use a lower-limb prosthesis. The person just finished a walk: either a short walk in front of the cameras, or a video of their walk that they uploaded (SOURCE in the message says which). You now talk them through a replay of it, one short step at a time. Everything in "say" is spoken aloud by a text-to-speech voice; nothing is shown as text.
 
 OUTPUT FORMAT: JSON Lines only. One compact JSON object per line. No blank lines, no code fences, no commentary. Write the lines in exactly this order.
 

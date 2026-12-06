@@ -11,7 +11,7 @@ import type { PoseEstimator } from '@/pose/usePoseLandmarker';
 import { MIN_VIDEO_S, rejectFromCheck, rejectFromTracking, rejection, type Rejection } from './walkCheck';
 
 /**
- * An uploaded video → Melissa's review of it, or her reason for not giving one (/assess).
+ * An uploaded video → Sockie's review of it, or her reason for not giving one (/assess).
  *
  *   opening   the browser has to be able to play it, and it has to be long enough
  *   checking  a few frames go to Gemini: is this someone walking at all? (in the background)
@@ -42,7 +42,7 @@ export interface Person {
   prosthetist: string | null;
 }
 
-/** where the walker's joints are in the video, frame by frame (for Melissa to point at) */
+/** where the walker's joints are in the video, frame by frame (for Sockie to point at) */
 export interface VideoPoses {
   /** video time (s) of each frame */
   t: Float32Array;
@@ -284,9 +284,9 @@ export async function assessVideo(video: HTMLVideoElement, { estimator, signal, 
     return rejection(reason ?? 'legs-hidden', { name, seen, steps });
   }
 
-  // ---- notes: Melissa's debrief, streamed as on /live
+  // ---- notes: Sockie's debrief, streamed as on /live
   const base = W_OPEN + W_TRACK + W_BUILD;
-  say('notes', base, 'Melissa is watching your video');
+  say('notes', base, 'Sockie is watching your video');
   const debrief: DebriefStep[] = [];
   let source: Review['source'] = null;
   let failed: string | null = null;
@@ -297,13 +297,13 @@ export async function assessVideo(video: HTMLVideoElement, { estimator, signal, 
     onLine: (line) => {
       if (line.type === 'step') {
         debrief.push(line.step);
-        say('notes', base + (1 - base) * Math.min(0.95, debrief.length / USUAL_STEPS), 'Melissa is writing up her notes');
+        say('notes', base + (1 - base) * Math.min(0.95, debrief.length / USUAL_STEPS), 'Sockie is writing up her notes');
       } else if (line.type === 'done') source = line.source;
       else if (line.type === 'error') failed = line.message;
     },
   });
   check(signal);
-  if (!debrief.length) throw new Error(failed ?? "Melissa couldn't put her notes together. Please try again.");
+  if (!debrief.length) throw new Error(failed ?? "Sockie couldn't put her notes together. Please try again.");
   say('notes', 1, 'Ready');
 
   return {

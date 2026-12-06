@@ -1,7 +1,7 @@
 /**
  * The coach avatars, and which one is on screen. The choice is made in the developer
  * settings on /live (press "s") and kept in this browser's localStorage. Whichever is chosen
- * is the roaming coach everywhere Melissa is (src/live/Melissa.tsx), with all she can do.
+ * is the roaming coach everywhere Sockie is (src/live/Sockie.tsx), with all she can do.
  */
 
 import { useSyncExternalStore } from 'react';
@@ -9,16 +9,16 @@ import { bunny } from './bunny';
 import { clyde } from './clyde';
 import { dog } from './dog';
 import { emoji } from './emoji';
-import { melissa } from './melissa';
+import { sockie } from './sockie';
 import type { Character } from './parts';
 import { skull } from './skull';
 
 export type { Character, Move } from './parts';
 
 /** The first is the default. */
-export const CHARACTERS: Character[] = [melissa, clyde, dog, emoji, skull, bunny];
+export const CHARACTERS: Character[] = [sockie, clyde, dog, emoji, skull, bunny];
 
-/** Moves every avatar makes in its own way, besides the ones it lists itself (the exercises are on /dev/melissa). */
+/** Moves every avatar makes in its own way, besides the ones it lists itself (the exercises are on /dev/sockie). */
 export const SHARED_MOVES = [
   { id: 'wave', label: 'Wave' },
   { id: 'cheer', label: 'Cheer' },

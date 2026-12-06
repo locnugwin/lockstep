@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import { Body, Eye, glance, pick, stroll, type Character } from './parts';
 
-// Melissa, the original coach: the socket from the Lockstep logo on a long pylon, in a red trainer.
+// Sockie, the original coach: the socket from the Lockstep logo on a long pylon, in a red trainer.
 const SOCKET =
   'M-62 -128 C-31 -114 31 -118 62 -142 C70 -90 62 -42 46 -16 Q40 -4 24 -2 L-24 -2 Q-40 -4 -46 -16 C-62 -50 -68 -90 -62 -128Z';
 const SHOE = 'M-23 86 L-23 71 Q-23 67 -18 67 L12 67 C20 70 31 73 39 77 Q47 80 47 86Z';
@@ -68,18 +68,18 @@ function Hand({ side }: { side: 'l' | 'r' }) {
   );
 }
 
-/** Lines for tapping Melissa, until the live coach supplies its own. Her other looks say them too. */
-export const MELISSA_LINES = [
-  "Hi, I'm Melissa, your Lockstep coach. We'll take this one step at a time, together.",
+/** Lines for tapping Sockie, until the live coach supplies its own. Her other looks say them too. */
+export const SOCKIE_LINES = [
+  "Hi, I'm Sockie, your Lockstep coach. We'll take this one step at a time, together.",
   "There's no rush. A steady, comfortable pace is exactly right.",
   'If anything feels sore or unsteady, stop and rest. That always comes first.',
   "Every step counts. I'm glad you're here.",
 ];
 
-export const melissa: Character = {
-  id: 'melissa',
-  name: 'Melissa',
-  label: 'Melissa',
+export const sockie: Character = {
+  id: 'sockie',
+  name: 'Sockie',
+  label: 'Sockie',
   shape: { hands: { l: [-88, -59], r: [88, -59] }, shoulder: 34, shoulderY: -65, shadow: 66 },
   Art,
   moves: [],
@@ -91,5 +91,5 @@ export const melissa: Character = {
       [18, () => glance(rig, stage)],
       [12, () => rig.wave(1300)],
     ]),
-  tapLines: MELISSA_LINES,
+  tapLines: SOCKIE_LINES,
 };

@@ -1,7 +1,7 @@
 import { Body, Eye, finder, glance, hold, pick, play, stroll, toward, type Character, type Move } from './parts';
-import { MELISSA_LINES } from './melissa';
+import { SOCKIE_LINES } from './sockie';
 
-// Blue guy: Melissa as a blue ball of astonishment: huge eyes, a small "o" of a mouth, and two mitts
+// Blue guy: Sockie as a blue ball of astonishment: huge eyes, a small "o" of a mouth, and two mitts
 // that fly to the top of her head when it all gets too much. She bounces like a rubber ball,
 // her pupils dart about, and she wipes her brow when a line is safely said.
 const BLUE = '#2385e6';
@@ -77,7 +77,7 @@ const WOBBLE: Move = { id: 'wobble', label: 'Wobble', ms: 1400 };
 
 export const emoji: Character = {
   id: 'emoji',
-  name: 'Melissa',
+  name: 'Sockie',
   label: 'Blue guy',
   shape: {
     hands: { l: [-87, 18], r: [87, 18] },
@@ -162,5 +162,5 @@ export const emoji: Character = {
       [10, () => glance(rig, stage)],
     ]),
   onSpoken: (rig) => play(rig, PHEW),
-  tapLines: MELISSA_LINES,
+  tapLines: SOCKIE_LINES,
 };

@@ -40,7 +40,7 @@ const recordingSchema = z.object({
   createdAt: z.number(),
 });
 
-// Melissa's voice. Any ElevenLabs voice id works; ELEVENLABS_VOICE_ID overrides this one.
+// Sockie's voice. Any ElevenLabs voice id works; ELEVENLABS_VOICE_ID overrides this one.
 // Flash is the low-latency model: a short line comes back in well under a second.
 const VOICE_ID = process.env.ELEVENLABS_VOICE_ID ?? 'TMYsyMESG0dSanUpS1g6';
 const VOICE_MODEL = process.env.ELEVENLABS_MODEL_ID ?? process.env.ELEVENLABS_MODEL ?? 'eleven_v3_conversational';

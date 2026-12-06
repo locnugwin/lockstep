@@ -1,9 +1,9 @@
 /**
- * Animates Melissa, the coach avatar. Nothing is a baked animation: every frame the rig works
+ * Animates Sockie, the coach avatar. Nothing is a baked animation: every frame the rig works
  * out a pose (from where she is going, what she is acting out, what she points at, or her own
  * idle whims) and springs her SVG parts toward it, so she can be driven from code.
  *
- * `MelissaRig` is the roaming coach of /live (src/live/Melissa.tsx): she lives on a layer over
+ * `SockieRig` is the roaming coach of /live (src/live/Sockie.tsx): she lives on a layer over
  * the whole page, gets about by pogo hops, and can leap between zones, point at things, act
  * out exercises and tow a panel in. Given another avatar's shape and animator
  * (src/avatar/characters) it moves that drawing instead, with all of the same: a soft body
@@ -21,7 +21,7 @@
  * character's own named moves, which its animator plays out (src/avatar/characters).
  */
 
-import type { MelissaMove, PagePoint, PageRect } from '@/live/types';
+import type { SockieMove, PagePoint, PageRect } from '@/live/types';
 
 type Side = 'l' | 'r';
 
@@ -45,7 +45,7 @@ const hill = (u: number, a: number, b: number, c: number, d: number) => (u < b ?
 const rand = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
 const sign = (v: number) => (v < 0 ? -1 : 1);
 
-// ------------------------------------------------------------------ Melissa on the loose
+// ------------------------------------------------------------------ Sockie on the loose
 
 /** everything about her posture that is a single number; `tp` is where it is headed, `cp` where it is */
 type Pose = {
@@ -86,7 +86,7 @@ type HandState = {
   finger: SVGGraphicsElement | null;
   /** the turn one of the avatar's own moves gives it, degrees */
   rot: number;
-  /** where it is in the units of the group it is drawn in (the same as x, y for Melissa) */
+  /** where it is in the units of the group it is drawn in (the same as x, y for Sockie) */
   lx: number;
   ly: number;
   sign: number;
@@ -110,7 +110,7 @@ type HandState = {
   grip: number;
 };
 
-type Move = MelissaMove | 'wiggle' | 'dust' | 'look' | 'tiptoe';
+type Move = SockieMove | 'wiggle' | 'dust' | 'look' | 'tiptoe';
 type Act = 'none' | 'move' | 'own' | 'goto' | 'leap' | 'tow' | 'bars' | 'stomp';
 
 /** how long each move takes when not told otherwise (seconds), and how many times it repeats */
@@ -169,7 +169,7 @@ const STEP_H = 30;
 const TOW_X = 100;
 const TOW_Y = 138;
 /**
- * The parallel bars, drawn in a three-quarter view (see Melissa.tsx): the far rail sits up the
+ * The parallel bars, drawn in a three-quarter view (see Sockie.tsx): the far rail sits up the
  * screen and a touch smaller, the near rail down the screen and a touch bigger, and she walks
  * the floor line between them. Each rail's floor line (in her units from the walkway), its
  * scale, and how high the rails are.
@@ -186,7 +186,7 @@ export const BAR_POST = 18;
 /** she walks between two spots this far in from the rail ends: just inside the posts, and clear of the zone's edge */
 const BAR_MOUTH = 40;
 
-export class MelissaRig {
+export class SockieRig {
   /** the spot on the page under her foot */
   x: number;
   y: number;
@@ -373,7 +373,7 @@ export class MelissaRig {
   private stompT = 1;
   private shadowDim = 1;
 
-  // another avatar than Melissa herself: how its body is held, what moves its own parts, and its own moves
+  // another avatar than Sockie herself: how its body is held, what moves its own parts, and its own moves
   private readonly shape: RigShape | null;
   private readonly animate: Animator | null;
   private readonly own: { id: string; ms: number }[];
@@ -419,7 +419,7 @@ export class MelissaRig {
 
   /**
    * `layer` is the SVG that holds her (in page pixels); she starts in the middle of the zone's floor.
-   * `body` is given for any avatar but Melissa herself (src/avatar/characters): the same rig then
+   * `body` is given for any avatar but Sockie herself (src/avatar/characters): the same rig then
    * moves that drawing, and the avatar's animator moves whatever else it has.
    */
   constructor(
@@ -507,7 +507,7 @@ export class MelissaRig {
     this.animate = body?.animate?.(this.parts.root) ?? null;
   }
 
-  /** how this avatar gets about: Melissa and most others hop */
+  /** how this avatar gets about: Sockie and most others hop */
   private get gait() {
     return this.shape?.gait ?? 'hop';
   }
@@ -630,7 +630,7 @@ export class MelissaRig {
     this.actDur = Math.max(0.2, seconds);
   }
 
-  /** see MelissaHandle.tow; `onMove` gets the same object every frame */
+  /** see SockieHandle.tow; `onMove` gets the same object every frame */
   tow(from: PagePoint, to: PagePoint, onMove: (hand: PagePoint) => void): Promise<void> {
     const started = this.begin('tow');
     this.towFn = onMove;
@@ -1410,7 +1410,7 @@ export class MelissaRig {
 
   /** put the left hand behind her body (it holds the far rail) or back in front */
   private setHandBack(back: boolean) {
-    // only Melissa's hands float free of her body; another avatar's stay where its arms are
+    // only Sockie's hands float free of her body; another avatar's stay where its arms are
     if (back === this.handBack || this.shape || !this.hands.l.el) return;
     this.handBack = back;
     (back ? this.parts.back : this.parts.spin).appendChild(this.hands.l.el);
@@ -2141,7 +2141,7 @@ export class MelissaRig {
     let turn = 0;
     let drop = 0;
     if (!shape) {
-      // Melissa herself: lifting the heel swings the ankle up and forward about the toe; the body rides on the ankle
+      // Sockie herself: lifting the heel swings the ankle up and forward about the toe; the body rides on the ankle
       const ha = c.heel * DEG;
       const ankleX = 46 - 46 * Math.cos(ha) + 18 * Math.sin(ha);
       const ankleY = 18 - 46 * Math.sin(ha) - 18 * Math.cos(ha);
@@ -2159,7 +2159,7 @@ export class MelissaRig {
       this.chestX = f * ankleX + (137 + c.ext) * Math.sin(a) + 18 * Math.sin(c.tilt * DEG);
       this.chestY = 72 + ankleY - (137 + c.ext) * Math.cos(a);
     } else {
-      // Any other avatar. Melissa's pylon telescopes; these take the same crouch and stretch their own
+      // Any other avatar. Sockie's pylon telescopes; these take the same crouch and stretch their own
       // way: a soft body squashes, one on legs sinks and bends its knees, a floater dips in the air.
       const [cx, cy] = shape.center ?? [0, -30];
       const give = shape.squash ?? 1;
@@ -2229,7 +2229,7 @@ export class MelissaRig {
       let sx = this.chestX + h.sign * 30;
       let rot = 0;
       if (shape) {
-        // Melissa's hand poses, scaled to this avatar's own reach and hung from where its hands rest
+        // Sockie's hand poses, scaled to this avatar's own reach and hung from where its hands rest
         const rest = shape.hands[side];
         const k = shape.handScale ?? 1;
         gx = this.chestX + (h.tx / REST_X) * Math.abs(rest[0]);
@@ -2367,20 +2367,20 @@ export type RigShape = {
   wave?: [number, number];
   /** hands on real arms can't get further than this from the shoulder */
   arm?: number;
-  /** how much the hands drift at rest, and gesture while talking (1 = Melissa) */
+  /** how much the hands drift at rest, and gesture while talking (1 = Sockie) */
   sway?: number;
   gesture?: number;
-  /** take-off speed of a bounce, and how much it squashes on landing (1 = Melissa) */
+  /** take-off speed of a bounce, and how much it squashes on landing (1 = Sockie) */
   spring?: number;
   squash?: number;
   /** height of the open mouth: closed, and how much the voice adds */
   mouth?: [number, number];
   /** the point a pose's spin and grow turn about */
   center?: [number, number];
-  // ---- used by MelissaRig, the roaming rig of /live
+  // ---- used by SockieRig, the roaming rig of /live
   /** the top of its head, for the caption to sit above (default: 80 above the shoulders) */
   top?: number;
-  /** how far a hand moves for each unit Melissa's would (1 = as far; less for short arms) */
+  /** how far a hand moves for each unit Sockie's would (1 = as far; less for short arms) */
   handScale?: number;
   /** drawn side-on, so it turns round to face the way it is going */
   turns?: boolean;
@@ -2420,7 +2420,7 @@ export type RigFrame = {
   act: string | null;
   actT: number;
   actP: number;
-  // ---- only from MelissaRig, the roaming rig of /live
+  // ---- only from SockieRig, the roaming rig of /live
   /** the exercise or gesture being acted out (squat, march, wave ...) */
   move?: string | null;
   /** how far the body has sunk toward its feet in a crouch, for an avatar on legs to bend its knees by */
