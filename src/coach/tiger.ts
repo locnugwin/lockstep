@@ -122,7 +122,7 @@ async function write(db: pg.Pool, s: StoredSession, extras: ArchiveExtras) {
 
 /** Copies a saved walk to Tiger in the background. Never throws and never blocks the caller. */
 export function archiveSession(s: StoredSession, extras: ArchiveExtras, log: Log): void {
-  const url = process.env.TIGER_DATABASE_URL;
+  const url = process.env.TIGER_DATABASE_URL?.trim();
   if (!url) return;
   const started = Date.now();
   void (async () => {
