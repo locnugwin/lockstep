@@ -5,13 +5,19 @@ import { LibSQLStore } from '@mastra/libsql';
 import { DuckDBStore } from "@mastra/duckdb";
 import { MastraCompositeStore } from '@mastra/core/storage';
 import { Observability, MastraStorageExporter, MastraPlatformExporter, SensitiveDataFilter } from '@mastra/observability';
-import { coachWorkflow } from './workflows/coach-workflow';
+import { debriefWorkflow } from './workflows/debrief-workflow';
 import { coachAgent } from './agents/coach-agent';
+import { coachRoutes } from './routes';
 
 
 export const mastra = new Mastra({
-  workflows: { coachWorkflow },
+  workflows: { debriefWorkflow },
   agents: { coachAgent },
+  server: {
+    apiRoutes: coachRoutes,
+    // a 30 s capture is ~1 MB of landmarks; leave room for longer ones
+    bodySizeLimit: 20 * 1024 * 1024,
+  },
   storage: new MastraCompositeStore({
     id: 'composite-storage',
     default: new LibSQLStore({

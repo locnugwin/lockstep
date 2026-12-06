@@ -13,7 +13,11 @@ const crossOriginIsolation = {
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  server: { headers: crossOriginIsolation },
+  server: {
+    headers: crossOriginIsolation,
+    // the coach API runs in the Mastra dev server (npm run dev starts both)
+    proxy: { '/coach': process.env.MASTRA_URL ?? 'http://localhost:4111' },
+  },
   preview: { headers: crossOriginIsolation },
   resolve: {
     alias: {

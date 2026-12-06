@@ -1,23 +1,36 @@
+// Server only (uses the file system): never import this from browser code.
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Recording } from '../pose/landmarks';
+import type { Debrief } from './debrief';
+import type { Step } from './gait';
+import { DEMO_HISTORY, type PastSession } from './history';
 import { DEMO_PLAN, type TrainingPlan } from './plan';
-import type { ClinicianReferral, MetricSnapshot, PatientReport, Profile, SafetyDecision } from './types';
+import type { SessionAnalysis } from './session';
+import type { ClinicianReferral, MetricKey, PatientReport, Profile } from './types';
+
+/** One capture: the recording (for the 3D replay), its analysis, and the debrief once made. */
+export type StoredSession = {
+  id: string;
+  userId: string;
+  recording: Recording;
+  session: SessionAnalysis;
+  /** per-step numbers, for drilling into a finding */
+  steps: Step[];
+  debrief: Debrief | null;
+};
 
 export interface CoachStore {
-  // profile
   getProfile(userId: string): Promise<Profile | null>;
   updateProfile(userId: string, patch: Partial<Profile>): Promise<Profile>;
-
-  // snapshots
-  pushSnapshot(sessionId: string, snapshot: MetricSnapshot): Promise<void>;
-  snapshotRange(sessionId: string, view?: MetricSnapshot['view']): Promise<{ first?: MetricSnapshot; latest?: MetricSnapshot; count: number }>;
-
-  // training plan
   getTrainingPlan(userId: string): Promise<TrainingPlan | null>;
 
-  // safety event
-  setSafetyEvent(sessionId: string, event: (SafetyDecision & { ts: string }) | null): Promise<void>;
-  getSafetyEvent(sessionId: string): Promise<(SafetyDecision & { ts: string }) | null>;
+  saveSession(s: StoredSession): Promise<void>;
+  getSession(id: string): Promise<StoredSession | null>;
+  /** earlier sessions, newest first: mock history plus real captures */
+  history(userId: string, exceptId?: string): Promise<PastSession[]>;
 
-  // reports
   addReport(userId: string, report: PatientReport): Promise<void>;
   reports(userId: string, sessionId?: string): Promise<PatientReport[]>;
   addReferral(userId: string, referral: ClinicianReferral): Promise<void>;
@@ -38,14 +51,23 @@ const DEMO_PROFILE: Profile = {
   prosthetist: 'Anton Angeletti, CPO',
 };
 
-class InMemoryCoachStore implements CoachStore {
+export const newSessionId = () => `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+/**
+ * Profiles and referrals live in memory; sessions are also written as JSON files so they
+ * survive the dev server restarting on every code change. COACH_DATA_DIR overrides where.
+ */
+class LocalCoachStore implements CoachStore {
+  private dir = process.env.COACH_DATA_DIR ?? join(tmpdir(), 'lockstep-sessions');
   private profiles = new Map<string, Profile>([[DEMO_USER_ID, structuredClone(DEMO_PROFILE)]]);
-  private snapshots = new Map<string, MetricSnapshot[]>();
-  // first snapshot per session and view
-  private firsts = new Map<string, MetricSnapshot>();
-  private safety = new Map<string, SafetyDecision & { ts: string }>();
+  private sessions = new Map<string, StoredSession>();
   private reportList = new Map<string, PatientReport[]>();
   private referralList = new Map<string, ClinicianReferral[]>();
+
+  private file(id: string) {
+    if (!/^[\w-]+$/.test(id)) throw new Error('Bad session id');
+    return join(this.dir, `${id}.json`);
+  }
 
   async getProfile(userId: string) {
     return this.profiles.get(userId) ?? null;
@@ -55,29 +77,44 @@ class InMemoryCoachStore implements CoachStore {
     this.profiles.set(userId, next);
     return next;
   }
-  async pushSnapshot(sessionId: string, snapshot: MetricSnapshot) {
-    const key = `${sessionId}:${snapshot.view}`;
-    if (!this.firsts.has(key)) this.firsts.set(key, snapshot);
-    const list = this.snapshots.get(sessionId) ?? [];
-    list.push(snapshot);
-    this.snapshots.set(sessionId, list.slice(-300));
-  }
-  async snapshotRange(sessionId: string, view?: MetricSnapshot['view']) {
-    const list = (this.snapshots.get(sessionId) ?? []).filter((s) => !view || s.view === view);
-    const latest = list.at(-1);
-    const first = view ? this.firsts.get(`${sessionId}:${view}`) : latest && this.firsts.get(`${sessionId}:${latest.view}`);
-    return { first, latest, count: list.length };
-  }
   async getTrainingPlan(userId: string) {
     return userId === DEMO_USER_ID ? structuredClone(DEMO_PLAN) : null;
   }
-  async setSafetyEvent(sessionId: string, event: (SafetyDecision & { ts: string }) | null) {
-    if (event) this.safety.set(sessionId, event);
-    else this.safety.delete(sessionId);
+
+  async saveSession(s: StoredSession) {
+    this.sessions.set(s.id, s);
+    await mkdir(this.dir, { recursive: true });
+    await writeFile(this.file(s.id), JSON.stringify(s));
   }
-  async getSafetyEvent(sessionId: string) {
-    return this.safety.get(sessionId) ?? null;
+  async getSession(id: string) {
+    const cached = this.sessions.get(id);
+    if (cached) return cached;
+    try {
+      const s = JSON.parse(await readFile(this.file(id), 'utf8')) as StoredSession;
+      this.sessions.set(id, s);
+      return s;
+    } catch {
+      return null;
+    }
   }
+  async history(userId: string, exceptId?: string) {
+    const real: PastSession[] = [];
+    try {
+      for (const name of await readdir(this.dir)) {
+        const id = name.replace(/\.json$/, '');
+        if (id === exceptId || !name.endsWith('.json')) continue;
+        const s = await this.getSession(id);
+        if (!s || s.userId !== userId) continue;
+        const values = Object.fromEntries(Object.entries(s.session.values).map(([k, v]) => [k, v!.value])) as Partial<Record<MetricKey, number>>;
+        real.push({ id, date: s.session.createdAt.slice(0, 10), steps: s.session.steps, values, note: 'Captured in the app.' });
+      }
+    } catch {
+      // no sessions saved yet
+    }
+    const mock = userId === DEMO_USER_ID ? DEMO_HISTORY : [];
+    return [...real, ...mock].sort((a, b) => b.date.localeCompare(a.date));
+  }
+
   async addReport(userId: string, r: PatientReport) {
     this.reportList.set(userId, [...(this.reportList.get(userId) ?? []), r]);
   }
@@ -92,4 +129,4 @@ class InMemoryCoachStore implements CoachStore {
   }
 }
 
-export const coachStore: CoachStore = new InMemoryCoachStore();
+export const coachStore: CoachStore = new LocalCoachStore();

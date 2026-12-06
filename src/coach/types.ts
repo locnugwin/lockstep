@@ -145,4 +145,6 @@ export type ClinicianReferral = {
   audience: 'pt' | 'prosthetist';
   reason: string;
   evidence?: string;
+  /** the debrief finding behind it, if any */
+  findingId?: string;
 };

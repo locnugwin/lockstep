@@ -6,6 +6,6 @@ export const userOf = (context: unknown) => (context as Context)?.agent?.resourc
 
 export const sessionOf = (context: unknown) => {
   const id = (context as Context)?.agent?.threadId;
-  if (!id) throw new Error('No session: call the coach with a memory thread id (the live session id).');
+  if (!id) throw new Error('No session: call the coach with a memory thread id (the session id).');
   return id;
 };
