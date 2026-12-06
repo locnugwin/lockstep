@@ -5,6 +5,7 @@ import type { Debrief } from '../coach/debrief';
 import { analyzeSession } from '../coach/session';
 import { DEMO_USER_ID, coachStore, newSessionId } from '../coach/store';
 import type { Limb } from '../pose/limb';
+import { thumbsUpSchema } from './agents/gesture-agent';
 
 /**
  * The app's API (the browser reaches it through Vite's /coach proxy):
@@ -12,6 +13,9 @@ import type { Limb } from '../pose/limb';
  *   POST /coach/sessions                analyse a captured walk  { recording } → { sessionId, session }
  *   GET  /coach/sessions/:id            recording, analysis, steps and debrief (if made)
  *   POST /coach/sessions/:id/debrief    the coach's debrief (cached; ?fresh=1 to redo)
+ *   POST /coach/gesture                 { images } → is this a thumbs up? (Gemini; starts the capture)
+ *   GET  /coach/tts                     { available } whether the coach's voice (ElevenLabs) is set up
+ *   POST /coach/tts                     { text } → audio/mpeg in the coach's voice
  * The debrief takes the coach ~30–60 s, so it starts as soon as a session is saved and the
  * debrief request just waits for it.
  * One demo user for now; analysis always uses the stored profile's limb, not the client's.
@@ -39,6 +43,11 @@ function runDebrief(mastra: Mastra, sessionId: string): Promise<Debrief> {
   }
   return p;
 }
+
+// ElevenLabs voice; without ELEVENLABS_API_KEY the browser speaks with its own voice instead
+const ttsAvailable = () => !!process.env.ELEVENLABS_API_KEY;
+const VOICE_ID = process.env.ELEVENLABS_VOICE_ID ?? 'Xb7hH8MSUJpSbSDYk0k2';
+const VOICE_MODEL = process.env.ELEVENLABS_MODEL ?? 'eleven_flash_v2_5';
 
 export const coachRoutes = [
   registerApiRoute('/coach/profile', {
@@ -86,6 +95,66 @@ export const coachRoutes = [
         return c.json(await runDebrief(c.get('mastra'), sessionId));
       } catch (e) {
         return c.json({ error: `Debrief failed: ${e instanceof Error ? e.message : e}` }, 500);
+      }
+    },
+  }),
+
+  registerApiRoute('/coach/gesture', {
+    method: 'POST',
+    handler: async (c) => {
+      // JPEG data URLs from the browser: the raised hand close-up, then (optionally) the whole frame
+      const dataUrl = z.string().regex(/^data:image\/(jpeg|png|webp);base64,/).max(1_500_000);
+      const body = z.object({ images: z.array(dataUrl).min(1).max(2) }).safeParse(await c.req.json().catch(() => null));
+      if (!body.success) return c.json({ error: 'Expected { images: [hand close-up, whole frame?] } as image data URLs' }, 400);
+      if (!process.env.GOOGLE_API_KEY && !process.env.GOOGLE_GENERATIVE_AI_API_KEY) return c.json({ error: 'GOOGLE_API_KEY is not set' }, 503);
+      const started = Date.now();
+      try {
+        const res = await c.get('mastra').getAgent('gestureAgent').generate(
+          [
+            {
+              role: 'user',
+              content: [
+                ...body.data.images.map((image) => ({ type: 'image' as const, image, mimeType: image.slice(5, image.indexOf(';')) })),
+                { type: 'text' as const, text: 'Is this person giving a thumbs up?' },
+              ],
+            },
+          ],
+          {
+            structuredOutput: { schema: thumbsUpSchema },
+            // a yes/no look at one picture: answer fast, the person is waiting
+            providerOptions: { google: { thinkingConfig: { thinkingLevel: 'minimal' } } },
+            modelSettings: { temperature: 0, timeout: { totalMs: 10_000 } },
+          },
+        );
+        if (!res.object) return c.json({ error: 'No answer from the model' }, 502);
+        return c.json({ ...res.object, ms: Date.now() - started });
+      } catch (e) {
+        const why = e instanceof Error ? e.message : String(e);
+        c.get('mastra').getLogger().warn(`Thumbs-up check failed: ${why}`);
+        return c.json({ error: `Gesture check unavailable: ${why.slice(0, 300)}` }, 502);
+      }
+    },
+  }),
+
+  registerApiRoute('/coach/tts', {
+    method: 'GET',
+    handler: async (c) => c.json({ available: ttsAvailable() }),
+  }),
+
+  registerApiRoute('/coach/tts', {
+    method: 'POST',
+    handler: async (c) => {
+      if (!ttsAvailable()) return c.json({ error: 'ELEVENLABS_API_KEY is not set' }, 501);
+      const body = z.object({ text: z.string().min(1).max(2000) }).safeParse(await c.req.json().catch(() => null));
+      if (!body.success) return c.json({ error: 'Expected { text } (up to 2000 characters)' }, 400);
+      try {
+        // imported here so the client is only created when the key is set
+        const { elevenlabs } = await import('./elevenlabs');
+        const audio = await elevenlabs.textToSpeech.convert(VOICE_ID, { text: body.data.text, modelId: VOICE_MODEL, outputFormat: 'mp3_44100_128' });
+        return new Response(audio, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' } });
+      } catch (e) {
+        c.get('mastra').getLogger().error(`TTS failed: ${e}`);
+        return c.json({ error: 'Voice unavailable' }, 502);
       }
     },
   }),

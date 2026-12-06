@@ -12,10 +12,14 @@ class PlaybackClock {
   t = 0
   playing = true
   speed = 1
+  /** loop only this stretch (s), e.g. one moment of a debrief */
+  range: [number, number] | null = null
   advance(dt: number, duration: number) {
     if (!this.playing || duration <= 0) return
     this.t += dt * this.speed
-    if (this.t > duration) this.t = 0 // loop
+    if (this.range) {
+      if (this.t > this.range[1] || this.t < this.range[0]) this.t = this.range[0]
+    } else if (this.t > duration) this.t = 0 // loop
   }
   seek(t: number) {
     this.t = t
@@ -27,6 +31,13 @@ class PlaybackClock {
   setSpeed(v: number) {
     this.speed = v
   }
+  /** loop [t0, t1] at this speed, or the whole recording at normal speed when null */
+  focus(range: [number, number] | null, speed = 1) {
+    this.range = range
+    this.speed = speed
+    if (range) this.t = range[0]
+    this.playing = true
+  }
   restart() {
     this.t = 0
     this.playing = true
@@ -35,11 +46,30 @@ class PlaybackClock {
 
 type Prosthetic = 'none' | Side
 
-interface Props {
-  recording: Recording
+/** Camera presets: side = from the focus leg's side, front = facing the walker */
+export type ReplayView = 'angle' | 'side' | 'front'
+
+/** Drive the replay from outside (e.g. the debrief): loop a moment, show a leg, frame it. */
+export interface ReplayFocus {
+  t0: number
+  t1: number
+  /** playback speed while looping (default 0.5: slow motion) */
+  speed?: number
+  /** leg to highlight */
+  side?: Side | null
+  view?: ReplayView
 }
 
-export default function LegReplay3D({ recording }: Props) {
+interface Props {
+  recording: Recording
+  focus?: ReplayFocus | null
+  /** no tool options (prosthetic side, ghosts, ...): for embedding outside the lab */
+  compact?: boolean
+  /** height of the 3D view (Tailwind class) */
+  heightClass?: string
+}
+
+export default function LegReplay3D({ recording, focus = null, compact = false, heightClass = 'h-[520px]' }: Props) {
   const [clock] = useState(() => new PlaybackClock())
   const [prosthetic, setProsthetic] = useState<Prosthetic>(recording.prostheticSide ?? 'none')
   const [prevRec, setPrevRec] = useState(recording)
@@ -56,14 +86,34 @@ export default function LegReplay3D({ recording }: Props) {
 
   useEffect(() => clock.restart(), [clock, recording])
 
+  // loop the focused moment (or the whole walk when there is none)
+  const f0 = focus?.t0
+  const f1 = focus?.t1
+  const fSpeed = focus?.speed
+  useEffect(() => {
+    if (f0 === undefined || f1 === undefined) clock.focus(null)
+    else clock.focus([f0, Math.max(f1, f0 + 0.2)], fSpeed ?? 0.5)
+  }, [clock, f0, f1, fSpeed])
+  const highlight = focus?.side ?? null
+  const band = focus && focus.t1 - focus.t0 < recording.duration * 0.9 ? { t0: focus.t0, t1: focus.t1 } : null
+
   return (
     <div className="flex flex-col gap-3">
-      <div className="relative h-[520px] overflow-hidden rounded-xl border border-white/10 bg-[#030806]">
+      <div className={`relative ${heightClass} overflow-hidden rounded-xl border border-white/10 bg-[#030806]`}>
         <Canvas camera={{ position: [1.15, 0.85, 1.55], fov: 40 }} dpr={[1, 2]}>
           <color attach="background" args={['#030806']} />
           <fog attach="fog" args={['#030806', 4, 11]} />
 
-          <Scene frames={frames} clock={clock} prosthetic={prosthetic} ghosts={ghosts} trails={trails} follow={travel} />
+          <Scene
+            frames={frames}
+            clock={clock}
+            prosthetic={prosthetic}
+            ghosts={ghosts}
+            trails={trails}
+            follow={travel}
+            highlight={highlight}
+          />
+          {focus?.view && <CameraPreset view={focus.view} side={highlight ?? recording.prostheticSide ?? null} />}
 
           <Grid
             args={[10, 10]}
@@ -81,10 +131,16 @@ export default function LegReplay3D({ recording }: Props) {
         <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/60 px-2 py-1 text-xs text-white/70">
           Drag to orbit · scroll to zoom · right-drag to pan
         </div>
+        {focus && (
+          <div className="pointer-events-none absolute right-3 top-3 rounded-md bg-black/60 px-2 py-1 text-xs text-white/80">
+            {(focus.speed ?? 0.5) < 1 ? `${focus.speed ?? 0.5}× slow motion` : 'Replay'}
+          </div>
+        )}
       </div>
 
-      <Transport clock={clock} duration={recording.duration} />
+      {!compact && <Transport clock={clock} duration={recording.duration} />}
 
+      {!compact && (
       <div className="flex flex-wrap items-center gap-4 text-sm text-white/70">
         <label className="flex items-center gap-2">
           Prosthetic side
@@ -108,8 +164,9 @@ export default function LegReplay3D({ recording }: Props) {
           {(recording.frames.length / Math.max(recording.duration, 0.001)).toFixed(0)} Hz
         </span>
       </div>
+      )}
 
-      <KneeChart recording={recording} clock={clock} />
+      <KneeChart recording={recording} clock={clock} band={band} highlight={highlight} />
     </div>
   )
 }
@@ -243,6 +300,7 @@ function Scene({
   ghosts,
   trails,
   follow,
+  highlight = null,
 }: {
   frames: SceneFrame[]
   clock: PlaybackClock
@@ -251,6 +309,8 @@ function Scene({
   trails: boolean
   /** keep the camera on the walker as it travels */
   follow: boolean
+  /** leg drawn in the highlight colour */
+  highlight?: Side | null
 }) {
   const duration = frames.length ? frames[frames.length - 1].t : 0
   const rigs = useRef<(RigHandle | null)[]>([])
@@ -320,6 +380,7 @@ function Scene({
           ghost={g > 0}
           opacity={g === 0 ? 0.95 : 0.22 * (1 - g / (GHOST_COUNT + 1))}
           prosthetic={prosthetic}
+          highlight={highlight}
         />
       ))}
       {[LASER.left, LASER.left, LASER.right, LASER.right].map((color, k) => (
@@ -372,6 +433,8 @@ interface RigHandle {
 
 /** Laser colours for the replay (two greens so left/right stay distinguishable). */
 const LASER = { left: '#1fff66', right: '#a6ff1f' } as const
+/** a leg being talked about */
+const HIGHLIGHT = '#ff7a2e'
 const RADIAL = 10 // lines around each tube
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
@@ -583,15 +646,15 @@ class LaserRig implements RigHandle {
   private readonly joints: THREE.Points | null = null
   private readonly jointPos: THREE.BufferAttribute | null = null
 
-  constructor(ghost: boolean, opacity: number, prosthetic: Prosthetic) {
+  constructor(ghost: boolean, opacity: number, prosthetic: Prosthetic, highlight: Side | null = null) {
     const tube = (samples: number[], profiles: Profile[], color: string) => {
       const t = new LaserTube(samples, profiles, color, opacity, ghost)
       this.group.add(t.group)
       return t
     }
     const leg = (side: Side) => ({
-      main: tube([14, 14, 5, 6], [THIGH, prosthetic === side ? PYLON : SHIN, MIDFOOT, FOREFOOT], LASER[side]),
-      heel: tube([5], [HEEL], LASER[side]),
+      main: tube([14, 14, 5, 6], [THIGH, prosthetic === side ? PYLON : SHIN, MIDFOOT, FOREFOOT], highlight === side ? HIGHLIGHT : LASER[side]),
+      heel: tube([5], [HEEL], highlight === side ? HIGHLIGHT : LASER[side]),
     })
     this.legs = { left: leg('left'), right: leg('right') }
     this.pelvis = tube([12], [PELVIS], '#3dd68c')
@@ -673,14 +736,16 @@ function Rig({
   ghost,
   opacity,
   prosthetic,
+  highlight = null,
   ref,
 }: {
   ghost: boolean
   opacity: number
   prosthetic: Prosthetic
+  highlight?: Side | null
   ref: (r: RigHandle | null) => void
 }) {
-  const rig = useMemo(() => new LaserRig(ghost, opacity, prosthetic), [ghost, opacity, prosthetic])
+  const rig = useMemo(() => new LaserRig(ghost, opacity, prosthetic, highlight), [ghost, opacity, prosthetic, highlight])
   useEffect(() => () => rig.dispose(), [rig])
   useEffect(() => {
     ref(rig)
@@ -688,6 +753,34 @@ function Rig({
   }, [rig, ref])
   return <primitive object={rig.group} />
 }
+
+// ---------------------------------------------------------------------------
+// Camera presets: glide to a framing when it changes, then leave the user in control
+// ---------------------------------------------------------------------------
+const PRESETS: Record<ReplayView, (side: Side | null) => [number, number, number]> = {
+  angle: () => [1.15, 0.85, 1.55],
+  // scene z is minus world z, and the left leg is at world +z: view the left leg from -z
+  side: (side) => [0.2, 0.8, side === 'right' ? 3 : -3],
+  front: () => [2.7, 0.8, 0.35],
+}
+
+function CameraPreset({ view, side }: { view: ReplayView; side: Side | null }) {
+  const camera = useThree((s) => s.camera)
+  const controls = useThree((s) => s.controls) as unknown as { target: THREE.Vector3; update?: () => void } | null
+  const until = useRef(0)
+  const goal = useMemo(() => new THREE.Vector3(...PRESETS[view](side)), [view, side])
+  useEffect(() => {
+    until.current = performance.now() + 1200
+  }, [goal])
+  useFrame(() => {
+    if (performance.now() > until.current) return
+    camera.position.lerp(goal, 0.08)
+    controls?.target.lerp(TARGET, 0.08)
+    controls?.update?.()
+  })
+  return null
+}
+const TARGET = new THREE.Vector3(0, 0.5, 0)
 
 // ---------------------------------------------------------------------------
 // Transport controls (play / pause / scrub / speed)
@@ -750,7 +843,18 @@ function Transport({ clock, duration }: { clock: PlaybackClock; duration: number
 // ---------------------------------------------------------------------------
 // Knee flexion over time, with a live playhead
 // ---------------------------------------------------------------------------
-function KneeChart({ recording, clock }: { recording: Recording; clock: PlaybackClock }) {
+function KneeChart({
+  recording,
+  clock,
+  band = null,
+  highlight = null,
+}: {
+  recording: Recording
+  clock: PlaybackClock
+  /** shade this stretch (s) */
+  band?: { t0: number; t1: number } | null
+  highlight?: Side | null
+}) {
   const W = 1000
   const H = 160
   const PAD = 28
@@ -788,10 +892,10 @@ function KneeChart({ recording, clock }: { recording: Recording; clock: Playback
       <div className="mb-1 flex items-center gap-4 text-xs text-white/50">
         <span className="uppercase tracking-wider">Knee flexion (°)</span>
         <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full" style={{ background: LASER.left }} /> Left
+          <span className="h-2 w-2 rounded-full" style={{ background: highlight === 'left' ? HIGHLIGHT : LASER.left }} /> Left
         </span>
         <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full" style={{ background: LASER.right }} /> Right
+          <span className="h-2 w-2 rounded-full" style={{ background: highlight === 'right' ? HIGHLIGHT : LASER.right }} /> Right
         </span>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="h-40 w-full" preserveAspectRatio="none">
@@ -806,8 +910,18 @@ function KneeChart({ recording, clock }: { recording: Recording; clock: Playback
             </g>
           )
         })}
-        <path d={paths[0]} fill="none" stroke={LASER.left} strokeWidth={2} vectorEffect="non-scaling-stroke" />
-        <path d={paths[1]} fill="none" stroke={LASER.right} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+        {band && (
+          <rect
+            x={PAD + (band.t0 / Math.max(recording.duration, 0.001)) * (W - PAD * 2)}
+            width={Math.max(2, ((band.t1 - band.t0) / Math.max(recording.duration, 0.001)) * (W - PAD * 2))}
+            y={PAD / 2}
+            height={H - PAD}
+            fill={HIGHLIGHT}
+            fillOpacity={0.14}
+          />
+        )}
+        <path d={paths[0]} fill="none" stroke={highlight === 'left' ? HIGHLIGHT : LASER.left} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+        <path d={paths[1]} fill="none" stroke={highlight === 'right' ? HIGHLIGHT : LASER.right} strokeWidth={2} vectorEffect="non-scaling-stroke" />
         <line ref={head} y1={PAD / 2} y2={H - PAD / 2} stroke="white" strokeOpacity={0.6} vectorEffect="non-scaling-stroke" />
       </svg>
     </div>
