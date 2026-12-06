@@ -27,6 +27,9 @@ export class NativePose {
   private ws: WebSocket
   private nextId = 1
   private pending = new Map<number, { resolve: (r: Reply) => void; reject: (e: Error) => void }>()
+  /** one reusable outgoing message per size (see call) */
+  private scratch = new Map<number, Uint8Array<ArrayBuffer>>()
+  private encoder = new TextEncoder()
 
   private constructor(ws: WebSocket, device: string) {
     this.ws = ws
@@ -104,12 +107,17 @@ export class NativePose {
     if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('The native pose server is not connected'))
     const id = this.nextId++
     let text = JSON.stringify({ id, ...header })
-    text += ' '.repeat((4 - ((4 + text.length) % 4)) % 4) // keeps the float data 4-byte aligned (header is ASCII)
-    const head = new TextEncoder().encode(text)
-    const message = new Uint8Array(4 + head.length + (data?.byteLength ?? 0))
-    new DataView(message.buffer).setUint32(0, head.length, true)
-    message.set(head, 4)
-    if (data) message.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), 4 + head.length)
+    // Padded to 32 bytes: keeps the float data 4-byte aligned (the header is ASCII), and gives
+    // every call of one kind the same size, so its message buffer is reused. A live camera
+    // sends ~0.6 MB per pose, 30 times a second; a fresh buffer each time kept the garbage
+    // collector busy. send() copies the bytes before it returns, so reuse is safe.
+    text += ' '.repeat((32 - ((4 + text.length) % 32)) % 32)
+    const size = 4 + text.length + (data?.byteLength ?? 0)
+    let message = this.scratch.get(size)
+    if (!message) this.scratch.set(size, (message = new Uint8Array(size)))
+    new DataView(message.buffer).setUint32(0, text.length, true)
+    this.encoder.encodeInto(text, message.subarray(4))
+    if (data) message.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), 4 + text.length)
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
       this.ws.send(message)
