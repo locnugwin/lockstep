@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { Lm } from './cleanup'
 import { drawPose } from './drawPose'
-import { LandmarkSmoother } from './oneEuro'
+import { LandmarkSmoother, LiveSmoother } from './oneEuro'
 import { SpikeGuard } from './spikeGuard'
 import { usePoseEstimator, type PoseModel } from './usePoseLandmarker'
 
@@ -54,7 +54,7 @@ export function useLivePose(
     const ctx = canvas.getContext('2d')!
     const est = estimator.estimator
     est.reset()
-    const imgSmoother = new LandmarkSmoother(1.0, 8)
+    const imgSmoother = new LiveSmoother()
     const worldSmoother = new LandmarkSmoother(1.0, 2)
     const spikeGuard = new SpikeGuard()
 
@@ -101,7 +101,7 @@ export function useLivePose(
       const t = lastMediaTime
       let frame: LivePoseFrame | null = null
       if (result) {
-        const guarded = spikeGuard.apply(result.img, result.world, W / H)
+        const guarded = spikeGuard.apply(result.img, result.world, W / H, t)
         frame = { t, img: imgSmoother.apply(guarded.img, t), world: worldSmoother.apply(guarded.world, t) }
         drawPose(ctx, frame.img, W, H)
       }

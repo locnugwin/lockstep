@@ -11,7 +11,8 @@ import { LEG, LM, type Side } from './landmarks'
  *     of being shown stretched
  *  3. gentle per-joint smoothing over time (strongest on the hips, lightest on the feet)
  *  4. the person's own bone lengths, held constant (pelvis, thighs, shins)
- *  5. feet rebuilt as rigid feet: pointing the way the body faces (within a natural
+ *  5. a steady pelvis: the hip line's per-step swing cut to a real pelvis' (see steadyPelvis)
+ *  6. feet rebuilt as rigid feet: pointing the way the body faces (within a natural
  *     toe-out range), tilted up/down as measured but limited to what an ankle can do
  */
 
@@ -66,11 +67,49 @@ export function refine3d(input: WorldFrame[], fps = FPS): WorldFrame[] {
   frames = smooth(frames, fps)
   const solid = frames.filter((f): f is WorldFrame => !!f.world)
   rigidBones(solid.map((f) => ({ t: f.t, img: null, world: f.world })))
+  // after the bone lengths: they are fitted hip-down, which would drag the hips back round
+  steadyPelvis(solid, fps)
   rebuildFeet(solid, fps)
   return solid
 }
 
 type Slot = { t: number; world: Lm[] | null }
+
+/** share of the hip line's per-step swing kept: tracked ~±30°, a real pelvis turns ~±5° */
+const PELVIS_YAW_KEEP = 0.2
+/** the slow part of the hip line's direction (where the body faces): smoothed over this (s) */
+const PELVIS_BASE_S = 0.5
+
+/**
+ * Pose models place each hip partly from where its thigh points, so in a side view the hip
+ * points slide forward and back with the legs (on your walks the left-right hip offset
+ * follows the knees' with correlation 0.74 in the side camera, 0.94 in the front): the 3-D
+ * pelvis seems to swing ~±30° and the hips ~±11 cm each step, where a real pelvis turns ~±5°
+ * (~±2 cm). Neither camera can see that small rotation, so keep where the body faces (the
+ * hip line smoothed over half a second, which still follows turns) and a fifth of the swing
+ * about it, turning the hip line about its midpoint. Hip height and sideways tilt are kept.
+ */
+function steadyPelvis(frames: WorldFrame[], fps: number) {
+  if (frames.length < 3) return
+  const yawOf = (w: Lm[]) => Math.atan2(w[LM.R_HIP].z - w[LM.L_HIP].z, w[LM.R_HIP].x - w[LM.L_HIP].x)
+  const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a))
+  let acc = 0
+  const yaw = frames.map((f, i) => (i ? (acc += wrap(yawOf(f.world) - yawOf(frames[i - 1].world))) : 0))
+  const base = smoothSeries(yaw, PELVIS_BASE_S * fps)
+  frames.forEach((f, i) => {
+    const w = f.world
+    const a = -(1 - PELVIS_YAW_KEEP) * (yaw[i] - base[i])
+    const c = Math.cos(a)
+    const s = Math.sin(a)
+    const mx = (w[LM.L_HIP].x + w[LM.R_HIP].x) / 2
+    const mz = (w[LM.L_HIP].z + w[LM.R_HIP].z) / 2
+    for (const j of [LM.L_HIP, LM.R_HIP]) {
+      const dx = w[j].x - mx
+      const dz = w[j].z - mz
+      w[j] = { ...w[j], x: mx + dx * c - dz * s, z: mz + dx * s + dz * c }
+    }
+  })
+}
 
 /** steady fps timeline; holes longer than MAX_FILL stay empty */
 function resample(input: WorldFrame[], fps: number): Slot[] {

@@ -34,7 +34,7 @@ export default function TrackingLabPage() {
           <h1 className="text-xl font-semibold tracking-tight">
             Tracking <span className="text-cyan-400">Lab</span>
           </h1>
-          <p className="text-sm text-white/50">Pose + tape-marker tracking and 3D gait replay</p>
+          <p className="text-sm text-white/50">Pose tracking and 3D gait replay</p>
         </div>
       </header>
 

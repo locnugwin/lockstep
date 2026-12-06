@@ -29,7 +29,7 @@ export function frontalTimes(frames: RawFrame[], aspect: number): number[] {
 }
 
 /** leg points (knees, ankles, feet) this close to the image border are probably cut off */
-const EDGE_MARGIN = 0.02
+const EDGE_MARGIN = 0.005
 
 /** times (s) at which a camera's view of the legs is cut off by the frame edge */
 export function edgeTimes(frames: RawFrame[]): number[] {
@@ -92,9 +92,8 @@ export function buildRecording(
       opts.aspect,
     )
   // steady 30 fps, glitches refilled, smoothed, constant bones, rigid feet
-  const refined = refine3d(
-    clean.map((f, i) => ({ t: f.t, world: worlds[i] })).filter((f): f is WorldFrame => !!f.world),
-  )
+  const unrefined = clean.map((f, i) => ({ t: f.t, world: worlds[i] })).filter((f): f is WorldFrame => !!f.world)
+  const refined = refine3d(unrefined)
   const t0 = refined[0]?.t ?? 0
   // single camera: mark face-on / turning stretches (MediaPipe's own 3-D has the same blind
   // spot) and legs cut off by the frame edge
@@ -109,7 +108,14 @@ export function buildRecording(
   }))
   const recording =
     frames.length > 5
-      ? { frames, duration: frames[frames.length - 1].t, createdAt: Date.now(), prostheticSide: opts.limb?.side, limb: opts.limb }
+      ? {
+          frames,
+          duration: frames[frames.length - 1].t,
+          createdAt: Date.now(),
+          prostheticSide: opts.limb?.side,
+          limb: opts.limb,
+          raw: unrefined.map((f) => ({ t: f.t - t0, world: f.world.map((p) => [p.x, p.y, p.z, p.visibility] as Point) })),
+        }
       : null
   return { clean, stats, recording }
 }

@@ -12,7 +12,10 @@ import { LM, type Point, type Recording, type Side } from './landmarks'
  *
  * Only clean walking counts: frames marked lowConfidence (turning, face-on, legs cut off) and
  * the turnarounds themselves split the clip into walking bouts, and every step and stance
- * interval must lie inside one bout.
+ * interval must lie inside one bout. Nothing before the walk's true start counts either
+ * (turning the camera on and getting into position): the start is the standstill just before
+ * the first proper pass. Bouts that head the same way form one pass; between passes are the
+ * turnarounds, which the 3D replay animates instead of showing the tracking.
  */
 
 export interface GaitEvent {
@@ -21,11 +24,37 @@ export interface GaitEvent {
   kind: 'heelStrike' | 'toeOff'
 }
 
+/** one straight walk across the room, between turnarounds */
+export interface WalkPass {
+  t0: number
+  t1: number
+  /** heel strikes in the pass */
+  strikes: number
+  /** steps per minute, when there were enough steps */
+  cadence?: number
+  /** walking direction in recording coordinates: unit [x, z] */
+  heading: [number, number]
+}
+
+/** a turnaround between two passes */
+export interface Turn {
+  t0: number
+  t1: number
+  /** how far the walker turned about the vertical (radians, recording coordinates: + is x toward z) */
+  angle: number
+}
+
 export interface GaitResult {
   events: GaitEvent[]
   /** heel strikes counted inside walking bouts */
   steps: number
   values: Partial<Record<MetricKey, { value: number; confidence: number }>>
+  /** when the walk really starts (s): after setting up the camera and getting into position */
+  start: number
+  /** end of the last pass (s) */
+  end: number
+  passes: WalkPass[]
+  turns: Turn[]
 }
 
 const HEEL = { left: LM.L_HEEL, right: LM.R_HEEL } as const
@@ -41,6 +70,16 @@ const STEP_S = [0.25, 1.5] as const
 const STANCE_S = [0.25, 2.0] as const
 /** heading change over 0.4 s beyond ~30 degrees means turning: not a walking bout */
 const TURN_COS = Math.cos((30 * Math.PI) / 180)
+/** walking bouts heading apart by more than this are separated by a turn (turnarounds are ~180°) */
+const TURNAROUND_COS = Math.cos((70 * Math.PI) / 180)
+/** the feet moving slower than this relative to the hips (m/s) is standing still */
+const PAUSE_SPEED = 0.25
+/** a standstill this long (s) can be the pause before the walk starts */
+const MIN_PAUSE_S = 0.25
+/** the first heel strike after the start pause must come within this long (s) */
+const START_TO_STEP_S = 2.5
+/** a pass needs at least this many heel strikes */
+const MIN_PASS_STRIKES = 2
 
 const mid = (a: Point, b: Point) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]
 const median = (v: number[]) => {
@@ -99,7 +138,7 @@ function peaks(v: number[], a: number, b: number, prom: number, minGap: number):
 export function gaitMetrics(rec: Recording, prostheticSide?: Side | null): GaitResult {
   const F = rec.frames
   const n = F.length
-  if (n < 10) return { events: [], steps: 0, values: {} }
+  if (n < 10) return { events: [], steps: 0, values: {}, start: 0, end: rec.duration, passes: [], turns: [] }
   const dt = rec.duration / Math.max(1, n - 1)
   const fps = 1 / dt
 
@@ -161,6 +200,81 @@ export function gaitMetrics(rec: Recording, prostheticSide?: Side | null): GaitR
     }
   }
   events.sort((a, b) => a.t - b.t)
+
+  // which way each bout heads (mean walking direction)
+  const headingOf = (a: number, b: number): [number, number] => {
+    let x = 0
+    let z = 0
+    for (let i = a; i < b; i++) {
+      x += fwd[i][0]
+      z += fwd[i][1]
+    }
+    const l = Math.hypot(x, z) || 1
+    return [x / l, z / l]
+  }
+  const boutHeading = bouts.map(([a, b]) => headingOf(a, b))
+  // turnarounds: between bouts heading apart. Signed by the way the tracking turned in the
+  // gap (unreliable as it is there, the direction of the turn is usually right).
+  const yaw = (i: number) => Math.atan2(fwd[i][1], fwd[i][0])
+  const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a))
+  const allTurns: Turn[] = []
+  for (let k = 0; k + 1 < bouts.length; k++) {
+    const [h0, h1] = [boutHeading[k], boutHeading[k + 1]]
+    if (h0[0] * h1[0] + h0[1] * h1[1] > TURNAROUND_COS) continue
+    const a = bouts[k][1] - 1
+    const b = bouts[k + 1][0]
+    let swept = 0
+    for (let i = a; i < b; i++) swept += wrap(yaw(i + 1) - yaw(i))
+    const net = wrap(Math.atan2(h1[1], h1[0]) - Math.atan2(h0[1], h0[0]))
+    // the same end heading either way round: the tracked sweep says which
+    const angle = Math.abs(swept) > Math.PI / 2 && Math.sign(swept) !== Math.sign(net) ? net - Math.sign(net) * 2 * Math.PI : net
+    allTurns.push({ t0: F[a].t, t1: F[b].t, angle })
+  }
+
+  const start = walkStart(F, dt, events, allTurns)
+  const startIdx = frameIdx(F, start)
+  // only what comes after the start counts
+  const kept = bouts
+    .map(([a, b]) => [Math.max(a, startIdx), b] as const)
+    .filter(([a, b]) => (b - a) * dt >= MIN_BOUT_S)
+  bouts.length = 0
+  kept.forEach(([a, b]) => bouts.push([a, b]))
+  const counted = events.filter((e) => e.t >= start)
+  events.length = 0
+  events.push(...counted)
+  const turns = allTurns.filter((t) => t.t0 >= start)
+
+  // passes: consecutive bouts with no turnaround between them
+  const passes: WalkPass[] = []
+  let cur: { a: number; b: number } | null = null
+  const flush = () => {
+    if (!cur) return
+    const t0 = F[cur.a].t
+    const t1 = F[cur.b - 1].t
+    const hs = events.filter((e) => e.kind === 'heelStrike' && e.t >= t0 && e.t <= t1)
+    if (hs.length >= MIN_PASS_STRIKES) {
+      const gaps = hs.slice(1).map((e, i) => e.t - hs[i].t).filter((g) => g >= STEP_S[0] && g <= STEP_S[1])
+      passes.push({
+        t0,
+        t1,
+        strikes: hs.length,
+        cadence: gaps.length >= 2 ? Math.round(60 / median(gaps)) : undefined,
+        heading: headingOf(cur.a, cur.b),
+      })
+    }
+    cur = null
+  }
+  kept.forEach(([a, b], j) => {
+    const prev = kept[j - 1]
+    const turned = prev && allTurns.some((t) => t.t0 >= F[prev[1] - 1].t - 1e-6 && t.t1 <= F[a].t + 1e-6)
+    if (cur && !turned) cur.b = b
+    else {
+      flush()
+      cur = { a, b }
+    }
+  })
+  flush()
+  const end = passes.length ? passes[passes.length - 1].t1 : rec.duration
 
   // intervals, each inside one bout
   const boutOf = (t: number) => bouts.findIndex(([a, b]) => t >= F[a].t && t <= F[b - 1].t)
@@ -238,7 +352,70 @@ export function gaitMetrics(rec: Recording, prostheticSide?: Side | null): GaitR
     }
   if (lean.length > fps) put('trunkLeanForwardDeg', median(lean), 0.7 * Math.min(1, lean.length / (5 * fps)) * (1 - 0.5 * unreliable))
 
-  return { events, steps, values }
+  return { events, steps, values, start, end, passes, turns }
+}
+
+const frameIdx = (F: { t: number }[], t: number) => {
+  let i = 0
+  while (i + 1 < F.length && F[i + 1].t <= t) i++
+  return i
+}
+
+/**
+ * When the walk really starts: recordings begin with the walker at the camera, then walking
+ * to their spot. The start is the end of the standstill that is followed straight away by
+ * the most walking (heel strikes before the next pause or turnaround); a longer, stiller
+ * pause wins ties. Only pauses up to the end of the first turnaround after some walking are
+ * considered, so a stop at a later turnaround is never taken for the start.
+ */
+function walkStart(F: Recording['frames'], dt: number, events: GaitEvent[], turns: Turn[]): number {
+  const n = F.length
+  const hipMid = (w: Point[]) => mid(w[LM.L_HIP], w[LM.R_HIP])
+  const FEET = [LM.L_ANKLE, LM.R_ANKLE, LM.L_HEEL, LM.R_HEEL]
+  // how fast the feet move relative to the hips
+  const speed = smooth(
+    F.map((f, i) => {
+      if (i === 0) return 0
+      const h0 = hipMid(F[i - 1].world)
+      const h1 = hipMid(f.world)
+      let s = 0
+      for (const j of FEET) {
+        const a = F[i - 1].world[j]
+        const b = f.world[j]
+        s += Math.hypot(b[0] - h1[0] - (a[0] - h0[0]), b[1] - h1[1] - (a[1] - h0[1]), b[2] - h1[2] - (a[2] - h0[2]))
+      }
+      return s / FEET.length / dt
+    }),
+    0.1 / dt,
+  )
+  const strikes = events.filter((e) => e.kind === 'heelStrike').map((e) => e.t)
+  const firstWalkTurn = turns.find((tr) => strikes.filter((t) => t < tr.t0).length >= 3)
+  const limit = firstWalkTurn ? firstWalkTurn.t1 : F[n - 1].t / 2
+
+  const pauses: { t0: number; t1: number; stillness: number }[] = []
+  for (let i = 0; i < n; ) {
+    if (speed[i] >= PAUSE_SPEED) {
+      i++
+      continue
+    }
+    let j = i
+    let sum = 0
+    while (j < n && speed[j] < PAUSE_SPEED) sum += speed[j++]
+    if ((j - i) * dt >= MIN_PAUSE_S && F[i].t <= limit)
+      pauses.push({ t0: F[i].t, t1: F[j - 1].t, stillness: Math.min(1, (j - i) * dt) * (1 - sum / (j - i) / PAUSE_SPEED) })
+    i = j
+  }
+  let best: { t: number; score: number } | null = null
+  pauses.forEach((p, k) => {
+    const next = Math.min(pauses[k + 1]?.t0 ?? Infinity, turns.find((tr) => tr.t0 > p.t1)?.t0 ?? Infinity)
+    const after = strikes.filter((t) => t > p.t1 && t < next)
+    if (after.length < 3 || after[0] - p.t1 > START_TO_STEP_S) return
+    const score = after.length + p.stillness
+    if (!best || score > best.score) best = { t: p.t1, score }
+  })
+  if (best) return (best as { t: number }).t
+  // no clear pause: from the first step
+  return strikes.length ? Math.max(0, strikes[0] - 0.5) : 0
 }
 
 /** the coach agent's snapshot for a side-view recording */

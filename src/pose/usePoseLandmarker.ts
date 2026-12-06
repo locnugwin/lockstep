@@ -40,6 +40,11 @@ export interface PoseEstimator {
   toWorld?(img: Lm[], aspect: number): Lm[]
   /** can track several cameras at once (estimate's `stream` argument) */
   multiStream?: boolean
+  /**
+   * Several cameras' current frames in one call (one per stream), cheaper than one estimate()
+   * each where the model can batch them (RTMPose on WebGPU).
+   */
+  estimateMany?(frames: { video: FrameSource; stream: string }[]): Promise<({ img: Lm[]; world: Lm[] } | null)[]>
 }
 
 // WASM version must match the installed @mediapipe/tasks-vision package.
@@ -99,6 +104,11 @@ async function createRtm(): Promise<PoseEstimator> {
       const r = await rtm.estimate(video, W, H, stream)
       if (!r) return null
       return { img: r.img, world: liftToWorld(r.img, W / H) }
+    },
+    async estimateMany(frames) {
+      const sized = frames.map(({ video, stream }) => ({ source: video, stream, ...frameSize(video) }))
+      const rs = await rtm.estimateMany(sized)
+      return rs.map((r, i) => (r ? { img: r.img, world: liftToWorld(r.img, sized[i].W / sized[i].H) } : null))
     },
     reset: () => rtm.reset(),
     close: () => void rtm.release(),

@@ -1,6 +1,6 @@
 import { cleanupClip, type Lm, type RawFrame } from './cleanup'
 import { refine3d } from './refine3d'
-import { clipTorso } from './scale'
+import { clipTorso, imageLeg } from './scale'
 import { edgeTimes, flagTimes } from './recording'
 import type { Point, Recording, Side } from './landmarks'
 import type { Limb } from './limb'
@@ -415,7 +415,8 @@ export function fusedRecording(side: ViewTrack, front: ViewTrack, offset: number
     world: f.world.map((p) => [p.x, p.y, p.z, p.visibility] as Point),
     ...(flags[i] ? { lowConfidence: true } : {}),
   }))
-  return { frames, duration: frames[frames.length - 1].t, createdAt: Date.now(), prostheticSide, limb: aboveKnee(prostheticSide) }
+  const raw = fused.map((f) => ({ t: f.t - t0, world: f.world.map((p) => [p.x, p.y, p.z, p.visibility] as Point) }))
+  return { frames, duration: frames[frames.length - 1].t, createdAt: Date.now(), prostheticSide, limb: aboveKnee(prostheticSide), raw }
 }
 
 /** frames whose knees/ankles are this unsure are dropped (walking in/out of frame) */
@@ -424,6 +425,8 @@ const MIN_LEG_VIS = 0.35
 /** heel timing must correlate at least this well between the views to set the delay */
 const HEEL_LAG_MIN_CORR = 0.5
 const MAX_LAG_SEC = 0.6
+/** swap the cameras when the "side" one sees the hips this many times wider than the "front" one */
+const SWAP_MARGIN = 2
 
 /**
  * Two live cameras recorded on one clock -> cleaned view tracks, measured camera delay and
@@ -448,12 +451,23 @@ export function buildTwoCamRecording(
     const frames = resampleFrames(cleaned as RawFrame[], fps, duration)
     return { frames: frames as RawFrame[], fps, aspect: aspect[v] }
   }
-  const side = track('side')
-  const front = track('front')
+  // the cameras may have been picked the wrong way round: the side camera is the one that
+  // sees the hips overlapping (narrow), the front one sees them side by side
+  const swapped = facesCamera(raw.side, aspect.side) > SWAP_MARGIN * facesCamera(raw.front, aspect.front)
+  const [side, front] = swapped ? [track('front'), track('side')] : [track('side'), track('front')]
   // the phone's feed usually arrives a little after the webcam's: find that delay (from the
   // feet's up-and-down timing, which both cameras see; else from the fused skeleton)
   const maxLag = Math.round(MAX_LAG_SEC * fps)
   const lag = heelLag(side, front, maxLag) ?? estimateLag(side, front, maxLag)
   const recording = fusedRecording(side, front, lag.offset, prostheticSide)
-  return { side, front, lag, recording }
+  return { side, front, lag, recording, swapped }
+}
+
+/** how much a camera sees the walker face-on: median image hip width / leg length (~0.05 side, ~0.3 front) */
+function facesCamera(frames: RawFrame[], aspect: number): number {
+  const r = frames
+    .filter((f) => f.img && f.img[23].visibility >= 0.4 && f.img[24].visibility >= 0.4)
+    .map((f) => (Math.abs(f.img![23].x - f.img![24].x) * aspect) / Math.max(1e-3, imageLeg(f.img!, aspect)))
+    .sort((a, b) => a - b)
+  return r.length ? r[r.length >> 1] : 0
 }

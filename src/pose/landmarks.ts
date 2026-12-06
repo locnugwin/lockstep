@@ -54,6 +54,11 @@ export interface Recording {
   prostheticSide?: Side
   /** Prosthetic side and amputation level, when the person is known (drives gait analysis). */
   limb?: Limb
+  /**
+   * The same take before any 3-D clean-up (no resampling, smoothing, fixed bones, steadied
+   * pelvis or rebuilt feet), on the same clock: for comparing against the raw tracking.
+   */
+  raw?: PoseFrame[]
 }
 
 /** Interior angle at b (degrees) for the 3D points a-b-c. */
