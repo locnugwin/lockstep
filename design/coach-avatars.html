@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lockstep coach avatar options</title>
+<style>
+  :root {
+    --ink: #2e3440; --ink-soft: #4c566a; --tide: #5e81ac; --n9: #81a1c1; --frost: #88c0d0;
+    --canvas: #eceff4; --panel: #e5e9f0; --edge: #d8dee9;
+    --tide-soft: color-mix(in srgb, #88c0d0 30%, #eceff4);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--canvas); color: var(--ink);
+    font-family: 'proxima-nova', ui-sans-serif, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased; line-height: 1.45;
+  }
+  main { max-width: 1240px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 40px; letter-spacing: -0.02em; margin: 0 0 8px; text-wrap: balance; }
+  h1 em { font-style: normal; color: var(--tide); }
+  .lede { color: var(--ink-soft); font-size: 18px; max-width: 62ch; margin: 0 0 28px; }
+  h2 { font-size: 22px; letter-spacing: -0.01em; margin: 44px 0 6px; }
+  .sub { color: var(--ink-soft); margin: 0 0 16px; max-width: 70ch; }
+  .panel { background: var(--panel); border: 1px solid var(--edge); border-radius: 24px; }
+  .stage-wrap { padding: 12px; }
+  #stage { display: block; width: 100%; height: auto; border-radius: 16px; cursor: crosshair; touch-action: none; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 6px 10px; align-items: center; }
+  .controls .gap { flex: 1; }
+  button {
+    font: inherit; font-weight: 500; font-size: 15px; color: var(--ink); cursor: pointer;
+    border-radius: 999px; border: 2px solid var(--tide); background: transparent; padding: 7px 16px;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  button:hover { background: var(--tide-soft); }
+  button.primary { border-color: var(--frost); background: var(--frost); }
+  button.primary:hover, button[aria-pressed="true"] { border-color: var(--ink); background: var(--ink); color: #fff; }
+  button:focus-visible { outline: 2px solid var(--tide); outline-offset: 2px; }
+  .seg { display: inline-flex; gap: 4px; align-items: center; color: var(--ink-soft); font-size: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 20px; }
+  .card { padding: 14px; cursor: pointer; position: relative; transition: border-color .15s, box-shadow .15s; }
+  .card:hover { border-color: var(--n9); }
+  .card.sel { border-color: var(--tide); box-shadow: 0 0 0 2px var(--tide); }
+  .card .view { background: var(--canvas); border-radius: 16px; position: relative; overflow: hidden; }
+  .card.dark .view { background: var(--ink); }
+  .card svg.big { display: block; width: 100%; height: auto; }
+  .thumb { position: absolute; right: 10px; top: 10px; width: 44px; height: 44px; border-radius: 12px; background: var(--ink); }
+  .card.dark .thumb { background: var(--canvas); }
+  .thumb svg { width: 100%; height: 100%; display: block; }
+  .num { position: absolute; left: 12px; top: 10px; font-weight: 700; font-size: 13px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+  .card.dark .num { color: #d8dee9; }
+  .card h3 { margin: 12px 4px 2px; font-size: 19px; }
+  .card h3 span { font-weight: 500; color: var(--ink-soft); font-size: 14px; margin-left: 6px; }
+  .card p { margin: 0 4px 4px; color: var(--ink-soft); font-size: 14.5px; }
+  code { background: var(--panel); border: 1px solid var(--edge); border-radius: 6px; padding: 1px 6px; font-size: 13px; }
+  .api { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>A face for the <em>Lockstep</em> coach</h1>
+  <p class="lede">Ten avatar directions for Melissa, all drawn in the app's Nord palette and driven by one small rig, so any of them can move, bounce, wave, talk and point.</p>
+
+  <section class="panel stage-wrap" aria-label="Stage">
+    <div class="controls">
+      <button class="primary" id="b-demo">Coach a step</button>
+      <button data-pt="hip">Point at hip</button>
+      <button data-pt="knee">Point at knee</button>
+      <button data-pt="ankle">Point at ankle</button>
+      <button id="b-bounce">Bounce</button>
+      <button id="b-cheer">Cheer</button>
+      <button id="b-wave">Wave</button>
+      <button id="b-talk">Talk</button>
+      <button id="b-relax">Relax</button>
+      <span class="gap"></span>
+      <span class="seg">Click the stage to
+        <button id="m-point" aria-pressed="true">point</button>
+        <button id="m-move" aria-pressed="false">move</button>
+      </span>
+    </div>
+    <svg id="stage" viewBox="0 0 1200 440" role="img" aria-label="Coach avatar beside a live feed of a walking figure">
+      <rect x="0" y="0" width="1200" height="440" rx="16" fill="#eceff4"/>
+      <text x="36" y="46" font-size="15" font-weight="600" fill="#4c566a">Coach</text>
+      <!-- live feed -->
+      <rect x="640" y="24" width="536" height="392" rx="22" fill="#2e3440"/>
+      <rect x="660" y="42" width="58" height="24" rx="12" fill="#bf616a"/>
+      <text x="689" y="59" font-size="12.5" font-weight="700" fill="#fff" text-anchor="middle">LIVE</text>
+      <line x1="670" y1="384" x2="1146" y2="384" stroke="#4c566a" stroke-width="2" stroke-dasharray="2 10" stroke-linecap="round"/>
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <g stroke="#d8dee9" stroke-width="7">
+          <circle cx="906" cy="108" r="22"/>
+          <path d="M905 132 L900 235"/>
+          <path d="M904 152 L926 196 L946 230"/>
+          <path d="M904 152 L882 198 L872 236"/>
+          <path d="M900 235 L880 305 L850 368 L880 378"/>
+          <path d="M900 235 L935 300"/>
+        </g>
+        <path d="M935 300 L930 366" stroke="#81a1c1" stroke-width="9"/>
+        <path d="M924 376 L964 380" stroke="#88c0d0" stroke-width="9"/>
+      </g>
+      <rect x="922" y="312" width="22" height="12" rx="4" fill="#eceff4"/>
+      <g fill="#88c0d0" stroke="#2e3440" stroke-width="3">
+        <circle cx="900" cy="235" r="8"/><circle cx="935" cy="300" r="8"/><circle cx="930" cy="370" r="8"/>
+        <circle cx="880" cy="305" r="8"/><circle cx="850" cy="368" r="8"/>
+      </g>
+      <g id="trail"></g>
+      <g id="st-av"></g>
+    </svg>
+  </section>
+
+  <h2>Ten directions</h2>
+  <p class="sub">Click a card, or press 1 to 9 and 0, to put that avatar on the stage. Each card's corner chip shows it at 44px on the opposite background. Hover to have it watch your cursor.</p>
+  <div class="grid" id="grid"></div>
+
+  <h2>How it is programmable</h2>
+  <p class="sub">Every avatar is plain SVG with the same named parts (body, face, eyes, mouth, two hands, feet), and one <code>Coach</code> class animates those parts with springs each frame. Nothing is a baked animation, so the coach agent's tools can drive it directly.</p>
+  <div class="api">
+    <code>coach.moveTo(x, y)</code><code>coach.pointAt(x, y)</code><code>coach.stopPoint()</code><code>coach.bounce(n)</code>
+    <code>coach.cheer()</code><code>coach.wave(ms)</code><code>coach.say(ms)</code><code>coach.lookAt(x, y)</code>
+  </div>
+</main>
+
+<script>
+const C = { ink:'#2e3440', ink2:'#3b4252', ink3:'#434c5e', soft:'#4c566a', tide:'#5e81ac', n9:'#81a1c1',
+            frost:'#88c0d0', teal:'#8fbcbb', canvas:'#eceff4', panel:'#e5e9f0', edge:'#d8dee9', red:'#bf616a' };
+
+/* ---------- drawing helpers ---------- */
+const egg = (cx, top, bot, hw) => { const h = bot - top, my = top + h * .55;
+  return `M${cx} ${top} C${cx+hw*.68} ${top} ${cx+hw} ${top+h*.3} ${cx+hw} ${my} C${cx+hw} ${bot-h*.12} ${cx+hw*.62} ${bot} ${cx} ${bot} C${cx-hw*.62} ${bot} ${cx-hw} ${bot-h*.12} ${cx-hw} ${my} C${cx-hw} ${top+h*.3} ${cx-hw*.68} ${top} ${cx} ${top}Z`; };
+const rg = (id, a, b, c) => `<radialGradient id="${id}" cx=".36" cy=".28" r=".85"><stop offset="0" stop-color="${a}"/><stop offset="${c ? .6 : 1}" stop-color="${b}"/>${c ? `<stop offset="1" stop-color="${c}"/>` : ''}</radialGradient>`;
+function eye(x, y, o = {}) {
+  const { w = 10, h = 22, fill = C.ink, dot = false, r = 6, glint = false } = o;
+  const open = dot
+    ? `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}"/>${glint ? `<circle cx="${x + r*.35}" cy="${y - r*.38}" r="${r*.32}" fill="#fff"/>` : ''}`
+    : `<rect x="${x - w/2}" y="${y - h/2}" width="${w}" height="${h}" rx="${w/2}" fill="${fill}"/>`;
+  return `<g class="av-eye" data-o="${x},${y}"><g class="eo">${open}</g><path class="eh" d="M${x-8} ${y+3} Q${x} ${y-9} ${x+8} ${y+3}" fill="none" stroke="${fill}" stroke-width="4.5" stroke-linecap="round" style="display:none"/></g>`;
+}
+function mouth(x, y, o = {}) {
+  const { stroke = C.ink, w = 7 } = o;
+  return `<g class="av-mouth"><path class="mc" d="M${x-w} ${y} Q${x} ${y+7} ${x+w} ${y}" fill="none" stroke="${stroke}" stroke-width="3.5" stroke-linecap="round"/><ellipse class="mo" cx="${x}" cy="${y+3}" rx="${w*.8}" ry="5" fill="${stroke}" style="display:none"/></g>`;
+}
+const cheeks = (x, y, op = .28, rx = 9) => `<ellipse cx="${-x}" cy="${y}" rx="${rx}" ry="${rx*.65}" fill="${C.red}" opacity="${op}"/><ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${rx*.65}" fill="${C.red}" opacity="${op}"/>`;
+const shine = (d, op = .5, w = 6) => `<path d="${d}" fill="none" stroke="#fff" stroke-opacity="${op}" stroke-width="${w}" stroke-linecap="round"/>`;
+const mitt = (fill, o = {}) => { const s = o.stroke ? ` stroke="${o.stroke}" stroke-width="2.5"` : '';
+  return `<rect class="av-finger" x="2" y="-5" width="24" height="10" rx="5" fill="${fill}"${s}/><circle r="${o.r || 13}" fill="${fill}"${s}/>`; };
+const foot = (side, inner) => `<g class="av-foot" data-side="${side}">${inner}</g>`;
+
+/* ---------- the ten avatars ---------- */
+const AVATARS = [
+  { id:'pip', name:'Pip', tag:'the soft blob',
+    why:'The baseline. Frost body, ink pill eyes that echo the footprint dashes under "together", and the white highlight stroke from the logo.',
+    hands:{ l:[-94,20], r:[94,20] }, hand:() => mitt('#7ab5c6'),
+    defs:u => rg('g'+u, '#b4dbe6', C.frost),
+    body:u => foot('l', `<ellipse cx="-26" cy="86" rx="17" ry="8" fill="${C.tide}"/>`) + foot('r', `<ellipse cx="26" cy="86" rx="17" ry="8" fill="${C.tide}"/>`)
+      + `<path d="${egg(0,-78,86,72)}" fill="url(#g${u})"/>` + shine('M-52 -8 C-52 -30 -40 -50 -24 -60', .5)
+      + `<g class="av-face">${eye(-20,-10)}${eye(20,-10)}${cheeks(42,10)}${mouth(0,10)}</g>` },
+
+  { id:'sockie', name:'Sockie', tag:'the logo, alive',
+    why:'The prosthetic socket from the Lockstep mark, turned into a one-legged hopper on its own pylon and foot. Most on-brand, most literal.',
+    hands:{ l:[-88,2], r:[88,2] }, hand:() => mitt(C.frost), shadow:44,
+    body:u => `<path d="M-16 84 Q-16 78 -8 78 L6 78 C16 80 26 83 30 86 Q32 90 26 90 L-10 90 Q-16 90 -16 84Z" fill="${C.ink}"/>
+      <rect x="-7" y="64" width="14" height="16" fill="${C.n9}"/><rect x="-17" y="56" width="34" height="12" rx="4" fill="${C.ink}"/>
+      <path d="M-62 -68 C-32 -54 30 -58 62 -82 C70 -30 62 18 46 44 Q40 56 24 58 L-24 58 Q-40 56 -46 44 C-62 10 -68 -30 -62 -68Z" fill="${C.tide}"/>`
+      + shine('M-48 -40 C-48 -10 -42 14 -32 34', .5)
+      + `<g class="av-face">${eye(-18,-14,{fill:C.canvas})}${eye(20,-16,{fill:C.canvas})}${mouth(1,6,{stroke:C.canvas})}</g>` },
+
+  { id:'stride', name:'Stride', tag:'one of us',
+    why:'A coach who wears a prosthesis too, built from the logo\'s adapter, pylon and foot. Says "every step, together" without a word.',
+    hands:{ l:[-86,-6], r:[86,-6] }, hand:() => mitt('#fbfcfd', { stroke:'#c3ccda' }), shadow:50,
+    defs:u => rg('g'+u, '#ffffff', '#f1f4f8'),
+    body:u => foot('l', `<rect x="-34" y="28" width="22" height="52" rx="11" fill="#f4f6f9" stroke="#c3ccda" stroke-width="3"/><ellipse cx="-20" cy="84" rx="19" ry="8" fill="${C.ink}"/>`)
+      + foot('r', `<rect x="15" y="44" width="12" height="34" fill="${C.n9}"/><rect x="8" y="36" width="26" height="12" rx="4" fill="${C.ink}"/>
+          <path d="M6 84 Q6 76 14 76 L26 76 C36 78 46 81 50 85 Q52 91 46 91 L12 91 Q6 91 6 84Z" fill="${C.ink}"/><path d="M13 87 H44" stroke="${C.frost}" stroke-width="2.5" stroke-linecap="round"/>`)
+      + `<rect x="-52" y="-86" width="104" height="128" rx="52" fill="url(#g${u})" stroke="#c3ccda" stroke-width="3"/>`
+      + `<g class="av-face">${eye(-18,-30)}${eye(18,-30)}${cheeks(38,-10,.3)}${mouth(0,-12)}</g>` },
+
+  { id:'nori', name:'Nori', tag:'the snow sprite',
+    why:'Closest to your plush reference. Nord is an arctic palette, so the coach becomes a small frost-coloured yeti with real arms and a fuzzy edge.',
+    hands:{ l:[-80,34], r:[80,34] }, hand:() => `<rect class="av-finger" x="2" y="-5" width="22" height="10" rx="5" fill="#bcd9e2"/><circle r="14" fill="#bcd9e2"/>`,
+    arms:{ l:[-48,4], r:[48,4], stroke:'#bcd9e2', width:26 }, reach:86, shoulder:48, shoulderY:4, fuzz:true,
+    defs:u => rg('g'+u, '#dcecf1', '#bcd9e2') + `<filter id="f${u}" x="-20%" y="-20%" width="140%" height="140%"><feTurbulence type="fractalNoise" baseFrequency=".85" numOctaves="2" seed="4" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="7" xChannelSelector="R" yChannelSelector="G"/></filter>`,
+    body:u => `<g filter="url(#f${u})">` + foot('l', `<ellipse cx="-26" cy="84" rx="20" ry="10" fill="#a9ccd8"/>`) + foot('r', `<ellipse cx="26" cy="84" rx="20" ry="10" fill="#a9ccd8"/>`)
+      + `<path d="M0 -86 C36 -86 52 -60 52 -32 C52 -20 50 -12 58 4 C70 28 70 58 56 74 C44 88 -44 88 -56 74 C-70 58 -70 28 -58 4 C-50 -12 -52 -20 -52 -32 C-52 -60 -36 -86 0 -86Z" fill="url(#g${u})"/></g>
+      <ellipse cx="0" cy="-36" rx="35" ry="30" fill="#f7f9fb"/>`
+      + `<g class="av-face">${eye(-15,-38,{dot:true,r:5.5,glint:true})}${eye(15,-38,{dot:true,r:5.5,glint:true})}${cheeks(24,-26,.38,7)}${mouth(0,-30,{w:6})}</g>` },
+
+  { id:'dot', name:'Dot', tag:'the quiet orb', dark:true,
+    why:'Closest to your second reference. A hovering snow-white sphere with two satellite hands; calm, almost no features, and made for the dark Tracking Lab.',
+    hands:{ l:[-98,26], r:[98,26] }, hover:true, shadow:40,
+    hand:u => `<rect class="av-finger" x="2" y="-4.5" width="22" height="9" rx="4.5" fill="#e5e9f0"/><circle r="12" fill="url(#g${u})"/>`,
+    defs:u => rg('g'+u, '#ffffff', '#e5e9f0', '#a7b3c6'),
+    body:u => `<circle cx="0" cy="14" r="72" fill="url(#g${u})"/><g class="av-face">${eye(-18,2,{w:12,h:28})}${eye(22,2,{w:12,h:28})}</g>` },
+
+  { id:'tide', name:'Tide', tag:'the droplet',
+    why:'Named for the app\'s accent colour. A drop that runs tide-to-frost, reads instantly at favicon size, and glides instead of walking.',
+    hands:{ l:[-90,34], r:[90,34] }, hand:() => mitt(C.frost, { r:12 }),
+    defs:u => `<linearGradient id="g${u}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${C.frost}"/><stop offset="1" stop-color="${C.tide}"/></linearGradient>`,
+    body:u => `<path d="M0 -94 C10 -62 66 -22 66 26 C66 64 38 88 0 88 C-38 88 -66 64 -66 26 C-66 -22 -10 -62 0 -94Z" fill="url(#g${u})"/>` + shine('M-44 30 C-46 8 -34 -14 -20 -30', .5, 7)
+      + `<g class="av-face">${eye(-20,22,{dot:true,r:7,glint:true})}${eye(20,22,{dot:true,r:7,glint:true})}${cheeks(40,40,.3)}${mouth(0,36)}</g>` },
+
+  { id:'mel', name:'Mel', tag:'the coach',
+    why:'Melissa as a character: headband, whistle on a lanyard, trainers with the logo\'s frost sole stripe. Reads as "coach" before she says anything.',
+    hands:{ l:[-94,16], r:[94,16] }, hand:() => mitt('#9bb6d1'),
+    defs:u => rg('g'+u, '#a5bfd8', C.n9) + `<clipPath id="c${u}"><path d="M0 -78 C50 -78 70 -58 70 -4 C70 58 54 84 0 84 C-54 84 -70 58 -70 -4 C-70 -58 -50 -78 0 -78Z"/></clipPath>`,
+    body:u => foot('l', `<path d="M-46 84 Q-46 76 -36 76 L-14 76 Q-6 76 -6 84 Q-6 91 -14 91 L-38 91 Q-46 91 -46 84Z" fill="${C.ink}"/><path d="M-40 87 H-12" stroke="${C.frost}" stroke-width="2.5" stroke-linecap="round"/>`)
+      + foot('r', `<path d="M6 84 Q6 76 14 76 L36 76 Q46 76 46 84 Q46 91 38 91 L14 91 Q6 91 6 84Z" fill="${C.ink}"/><path d="M12 87 H40" stroke="${C.frost}" stroke-width="2.5" stroke-linecap="round"/>`)
+      + `<path d="M0 -78 C50 -78 70 -58 70 -4 C70 58 54 84 0 84 C-54 84 -70 58 -70 -4 C-70 -58 -50 -78 0 -78Z" fill="url(#g${u})"/>
+      <g clip-path="url(#c${u})"><rect x="-80" y="-58" width="160" height="17" fill="${C.canvas}"/><rect x="-80" y="-52" width="160" height="5" fill="${C.tide}"/></g>
+      <path d="M-40 26 Q0 64 40 26" fill="none" stroke="${C.canvas}" stroke-width="3"/>
+      <rect x="-10" y="40" width="18" height="11" rx="4" fill="${C.ink}"/><circle cx="9" cy="45.5" r="7" fill="${C.ink}"/><circle cx="9" cy="45.5" r="2.5" fill="${C.frost}"/>`
+      + `<g class="av-face">${eye(-20,-14,{dot:true,r:6.5,glint:true})}${eye(20,-14,{dot:true,r:6.5,glint:true})}${cheeks(42,2,.32)}${mouth(0,2)}</g>` },
+
+  { id:'ink', name:'Ink', tag:'the night shift',
+    why:'Pip inverted: ink body with frost eyes and hands that glow against it. Highest contrast on the light pages and the strongest silhouette.',
+    hands:{ l:[-94,20], r:[94,20] }, hand:() => mitt(C.frost),
+    defs:u => rg('g'+u, '#4c566a', C.ink),
+    body:u => foot('l', `<ellipse cx="-26" cy="86" rx="18" ry="8" fill="${C.soft}"/>`) + foot('r', `<ellipse cx="26" cy="86" rx="18" ry="8" fill="${C.soft}"/>`)
+      + `<path d="${egg(0,-76,86,70)}" fill="url(#g${u})"/>`
+      + `<g class="av-face">${eye(-20,-8,{fill:C.frost})}${eye(20,-8,{fill:C.frost})}${mouth(0,14,{stroke:C.frost})}</g>` },
+
+  { id:'duo', name:'Lock &amp; Step', tag:'the pair',
+    why:'The name and the tagline as two characters who move in lockstep. Big one points left, small one points right, and they always land together.',
+    hands:{ l:[-98,22], r:[98,46] }, hand:(u, side) => mitt(side === 'l' ? C.n9 : '#a9d3df', { r: side === 'l' ? 13 : 11 }), shadow:74,
+    defs:u => rg('g'+u, '#7b9cc4', C.tide) + rg('h'+u, '#b4dbe6', C.frost),
+    body:u => `<path d="${egg(44,10,88,36)}" fill="url(#h${u})"/><path d="${egg(-26,-58,88,48)}" fill="url(#g${u})"/>` + shine('M-60 -2 C-60 -18 -52 -32 -42 -40', .4, 5)
+      + `<g class="av-face">${eye(-40,-8,{fill:C.canvas,w:9,h:20})}${eye(-12,-8,{fill:C.canvas,w:9,h:20})}${mouth(-26,10,{stroke:C.canvas,w:6})}${eye(36,42,{w:7,h:15})}${eye(54,42,{w:7,h:15})}</g>` },
+
+  { id:'arch', name:'Arch', tag:'the walker',
+    why:'All legs. An arch-shaped body whose two pillars are its feet, so it rocks from side to side as it walks. The most gait-specific silhouette.',
+    hands:{ l:[-92,-14], r:[92,-14] }, hand:() => mitt('#7fb0af'), shadow:60,
+    defs:u => rg('g'+u, '#b2d3d2', C.teal),
+    body:u => `<path d="M-52 84 L-52 -22 C-52 -62 -28 -78 0 -78 C28 -78 52 -62 52 -22 L52 84 L22 84 L22 38 A22 22 0 0 0 -22 38 L-22 84Z" fill="url(#g${u})" stroke="${C.teal}" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M-50 86 H-24 M24 86 H50" stroke="${C.ink}" stroke-width="6" stroke-linecap="round"/>`
+      + `<g class="av-face">${eye(-18,-28)}${eye(18,-28)}${cheeks(38,-10,.3,8)}${mouth(0,-10)}</g>` },
+];
+
+function build(def, uid) {
+  const arm = def.arms ? ['l','r'].map(s => `<line class="av-arm" data-side="${s}" stroke="${def.arms.stroke}" stroke-width="${def.arms.width}" stroke-linecap="round"${def.fuzz ? ` filter="url(#f${uid})"` : ''}/>`).join('') : '';
+  const hands = ['l','r'].map(s => `<g class="av-hand" data-side="${s}"${def.fuzz ? ` filter="url(#f${uid})"` : ''}>${def.hand(uid, s)}</g>`).join('');
+  return `<defs>${def.defs ? def.defs(uid) : ''}</defs>
+    <ellipse class="av-shadow" cx="0" cy="92" rx="${def.shadow || 58}" ry="7" fill="${C.ink}" opacity="${def.dark ? .35 : .13}"/>
+    <g class="av-jump"><g class="av-tilt">${arm}<g class="av-squash">${def.body(uid)}</g>${hands}</g></g>`;
+}
+
+/* ---------- the rig ---------- */
+const now = () => performance.now() / 1000;
+const GROUND = 90;
+class Coach {
+  constructor(el, def, o = {}) {
+    Object.assign(this, { el, def, x:o.x || 0, y:o.y || 0, scale:o.scale || 1, positioned:!!o.positioned });
+    this.tx = this.x; this.ty = this.y;
+    this.jump = 0; this.vj = 0; this.s = 0; this.vs = 0; this.queue = 0; this.phase = 0; this.hop = 0; this.tilt = 0; this.lagged = 0;
+    this.point = null; this.lookT = null; this.lx = 0; this.ly = 0;
+    this.waveUntil = this.cheerUntil = this.happyUntil = this.talkUntil = 0;
+    this.blinkAt = now() + 1 + Math.random() * 3;
+    const q = s => el.querySelector(s), qa = s => [...el.querySelectorAll(s)];
+    this.p = { jump:q('.av-jump'), tilt:q('.av-tilt'), squash:q('.av-squash'), face:q('.av-face'), shadow:q('.av-shadow'),
+               eyes:qa('.av-eye'), mouths:qa('.av-mouth'), feet:qa('.av-foot'), arms:qa('.av-arm') };
+    this.h = {};
+    for (const s of ['l','r']) {
+      const g = q(`.av-hand[data-side="${s}"]`);
+      this.h[s] = { el:g, finger:g.querySelector('.av-finger'), x:def.hands[s][0], y:def.hands[s][1], p:0, ang:0 };
+    }
+    this.shadowRx = def.shadow || 58;
+  }
+  /* API */
+  moveTo(x, y) { this.tx = x; this.ty = y; return this; }
+  pointAt(x, y) { this.point = { x, y }; return this; }
+  stopPoint() { this.point = null; return this; }
+  lookAt(x, y) { this.lookT = x == null ? null : { x, y }; return this; }
+  bounce(n = 1) { this.queue += n; return this; }
+  cheer() { const t = now(); this.queue += 3; this.cheerUntil = t + 1.5; this.happyUntil = t + 1.9; return this; }
+  wave(ms = 1500) { this.waveUntil = now() + ms / 1000; this.happyUntil = now() + ms / 1000; return this; }
+  say(ms = 2000) { this.talkUntil = now() + ms / 1000; return this; }
+  local(p) { return { x:(p.x - this.x) / this.scale, y:(p.y - this.y) / this.scale }; }
+  handWorld(side) { const h = this.h[side]; return { x:this.x + h.x * this.scale, y:this.y + (h.y - this.jump - this.hop) * this.scale }; }
+
+  update(dt, t) {
+    const d = this.def, P = this.p;
+    /* travel: hop along toward the target */
+    const dx = this.tx - this.x, dy = this.ty - this.y, dist = Math.hypot(dx, dy);
+    let hopT = 0, lift = 0, tiltT = 0;
+    if (dist > 1.5) {
+      const step = Math.min(dist, Math.min(dist * 3 + 70, 330) * dt);
+      this.x += dx / dist * step; this.y += dy / dist * step; this.phase += dt * 11;
+      const amt = Math.min(1, dist / 30);
+      hopT = Math.abs(Math.sin(this.phase)) * 9 * amt; lift = Math.sin(this.phase) * amt;
+      tiltT = dx / dist * 6 * amt + (P.feet.length ? 0 : Math.sin(this.phase) * 6 * amt);
+    } else this.phase = 0;
+    const k8 = 1 - Math.exp(-dt * 14);
+    this.hop += (hopT - this.hop) * k8; this.tilt += (tiltT - this.tilt) * k8;
+
+    /* bounce: ballistic jump, squash on landing, stretch in the air */
+    if (this.queue > 0 && this.jump === 0 && this.vj === 0) { this.vj = 430; this.queue--; }
+    let air = 0;
+    if (this.vj !== 0 || this.jump > 0) {
+      this.vj -= 1700 * dt; this.jump += this.vj * dt; air = -0.09 * Math.min(1, Math.abs(this.vj) / 430);
+      if (this.jump <= 0) { this.jump = 0; this.vj = 0; this.vs += 3.4; air = 0; }
+    }
+    this.vs += (-320 * this.s - 15 * this.vs) * dt; this.s += this.vs * dt;
+    const talking = t < this.talkUntil;
+    let sq = this.s + air + Math.sin(t * 2.1) * .012;
+    if (talking && !P.mouths.length) sq += Math.sin(t * 17) * .022;
+    const float = d.hover ? 9 + Math.sin(t * 2.2) * 5 : 0;
+    const up = this.jump + this.hop + float;
+    this.lagged += (up - this.lagged) * (1 - Math.exp(-dt * 10));
+    const lag = (up - this.lagged) * .55;
+
+    if (this.positioned) this.el.setAttribute('transform', `translate(${this.x} ${this.y}) scale(${this.scale})`);
+    P.jump.setAttribute('transform', `translate(0 ${-up})`);
+    P.tilt.setAttribute('transform', `rotate(${this.tilt} 0 ${GROUND})`);
+    P.squash.setAttribute('transform', `translate(0 ${GROUND}) scale(${1 + sq * .8} ${1 - sq}) translate(0 ${-GROUND})`);
+    P.shadow.setAttribute('rx', this.shadowRx * (1 - Math.min(.5, up / 130)));
+    for (const f of P.feet) f.setAttribute('transform', `translate(0 ${-Math.max(0, f.dataset.side === 'l' ? lift : -lift) * 9})`);
+
+    /* hands */
+    const pt = this.point && this.local(this.point);
+    const cheering = t < this.cheerUntil, waving = t < this.waveUntil;
+    const raise = d.arms ? 50 : 66;
+    for (const side of ['l','r']) {
+      const h = this.h[side], sgn = side === 'l' ? -1 : 1, rest = d.hands[side];
+      let gx = rest[0], gy = rest[1] + Math.sin(t * 1.7 + (sgn > 0 ? 1.3 : 0)) * 3, pointing = 0;
+      if (cheering) { gx = rest[0] * .86 + Math.sin(t * 16 + sgn) * 5; gy = rest[1] - raise; }
+      else if (pt && (pt.x >= 0 ? 'r' : 'l') === side) {
+        const sx = sgn * (d.shoulder || 34), sy = d.shoulderY || 0, vx = pt.x - sx, vy = pt.y - sy, L = Math.hypot(vx, vy) || 1;
+        const reach = Math.max(48, Math.min(L - 24, d.reach || 110));
+        gx = sx + vx / L * reach; gy = sy + vy / L * reach; h.ang = Math.atan2(vy, vx); pointing = 1;
+      } else if (side === 'r' && waving) { gx = rest[0] + 2 + Math.sin(t * 13) * 13; gy = rest[1] - raise + 6; }
+      const k = 1 - Math.exp(-dt * 11);
+      h.x += (gx - h.x) * k; h.y += (gy - h.y) * k; h.p += (pointing - h.p) * (1 - Math.exp(-dt * 9));
+      const hy = h.y + lag;
+      h.el.setAttribute('transform', `translate(${h.x} ${hy}) rotate(${h.p > .02 ? h.ang * 180 / Math.PI : 0})`);
+      h.finger.setAttribute('transform', `scale(${Math.max(.001, h.p)} 1)`);
+      h.finger.style.visibility = h.p > .03 ? 'visible' : 'hidden';
+    }
+    for (const a of P.arms) { const s = a.dataset.side, h = this.h[s], sh = d.arms[s];
+      a.setAttribute('x1', sh[0]); a.setAttribute('y1', sh[1]); a.setAttribute('x2', h.x); a.setAttribute('y2', h.y + lag); }
+
+    /* eyes follow whatever is being pointed at, else the cursor */
+    const look = pt || (this.lookT && this.local(this.lookT));
+    let gx = 0, gy = 0;
+    if (look) { const L = Math.hypot(look.x, look.y) || 1, m = Math.min(d.look || 6, L * .08); gx = look.x / L * m; gy = look.y / L * m; }
+    const kl = 1 - Math.exp(-dt * 9); this.lx += (gx - this.lx) * kl; this.ly += (gy - this.ly) * kl;
+    P.face.setAttribute('transform', `translate(${this.lx} ${this.ly})`);
+
+    if (t > this.blinkAt + .13) this.blinkAt = t + 1.6 + Math.random() * 3.6;
+    const blink = t > this.blinkAt ? .1 : 1, happy = t < this.happyUntil;
+    for (const e of P.eyes) { const [ex, ey] = e.dataset.o.split(',');
+      e.firstChild.style.display = happy ? 'none' : ''; e.lastChild.style.display = happy ? '' : 'none';
+      e.setAttribute('transform', `translate(${ex} ${ey}) scale(1 ${happy ? 1 : blink}) translate(${-ex} ${-ey})`); }
+    for (const m of P.mouths) { const mc = m.querySelector('.mc'), mo = m.querySelector('.mo');
+      mc.style.display = talking ? 'none' : ''; mo.style.display = talking ? '' : 'none';
+      if (talking) mo.setAttribute('ry', 1.5 + Math.abs(Math.sin(t * 17)) * 5 * (.6 + .4 * Math.sin(t * 5.3))); }
+  }
+}
+
+/* ---------- gallery ---------- */
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const live = [];
+const grid = document.getElementById('grid');
+const svgPoint = (svg, e) => { const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()); return { x:p.x, y:p.y }; };
+
+AVATARS.forEach((def, i) => {
+  const card = document.createElement('article');
+  card.className = 'panel card' + (def.dark ? ' dark' : ''); card.tabIndex = 0; card.dataset.id = def.id;
+  card.innerHTML = `<div class="view"><span class="num">${String(i + 1).padStart(2, '0')}</span>
+      <svg class="big" viewBox="-150 -150 300 270" aria-hidden="true">${build(def, 'c' + i)}</svg>
+      <div class="thumb"><svg viewBox="-125 -112 250 220" aria-hidden="true">${build({ ...def, dark:!def.dark }, 't' + i)}</svg></div></div>
+    <h3>${def.name}<span>${def.tag}</span></h3><p>${def.why}</p>`;
+  grid.appendChild(card);
+  const svg = card.querySelector('svg.big'), coach = new Coach(svg, def);
+  new Coach(card.querySelector('.thumb svg'), def).update(.016, now());
+  live.push(coach);
+  svg.addEventListener('pointermove', e => { const p = svgPoint(svg, e); coach.lookAt(p.x, p.y); });
+  svg.addEventListener('pointerleave', () => coach.lookAt(null));
+  const pick = () => { coach.bounce(1); select(i); };
+  card.addEventListener('click', pick);
+  card.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+  if (!reduced) (function ambient() { setTimeout(() => { Math.random() < .5 ? coach.bounce(2) : coach.wave(1300); ambient(); }, 3500 + Math.random() * 6000 + i * 300); })();
+});
+
+/* ---------- stage ---------- */
+const stageSvg = document.getElementById('stage'), holder = document.getElementById('st-av'), trail = document.getElementById('trail');
+const HOME = { x:330, y:232 }, NEAR = { x:560, y:238 }, SCALE = 1.15;
+const JOINTS = { hip:{ x:900, y:235 }, knee:{ x:935, y:300 }, ankle:{ x:930, y:370 } };
+let stage = null, mode = 'point', timers = [];
+const later = (ms, fn) => timers.push(setTimeout(fn, ms));
+const clearSeq = () => { timers.forEach(clearTimeout); timers = []; };
+
+function select(i) {
+  const def = AVATARS[i], prev = stage;
+  holder.innerHTML = build(def, 'stage');
+  stage = new Coach(holder, def, { x:prev ? prev.x : HOME.x, y:prev ? prev.y : HOME.y, scale:SCALE, positioned:true });
+  if (prev) { stage.moveTo(prev.tx, prev.ty); stage.point = prev.point; }
+  document.querySelectorAll('.card').forEach((c, j) => c.classList.toggle('sel', j === i));
+}
+function demo() {
+  clearSeq(); const c = () => stage;
+  c().stopPoint().moveTo(NEAR.x, NEAR.y);
+  later(1500, () => c().pointAt(JOINTS.knee.x, JOINTS.knee.y).say(2600));
+  later(4400, () => c().stopPoint().cheer());
+  later(6300, () => c().moveTo(HOME.x, HOME.y));
+  later(8000, () => c().wave(1400));
+}
+document.getElementById('b-demo').onclick = demo;
+document.querySelectorAll('[data-pt]').forEach(b => b.onclick = () => { clearSeq(); const j = JOINTS[b.dataset.pt]; stage.pointAt(j.x, j.y).say(1800); });
+document.getElementById('b-bounce').onclick = () => stage.bounce(2);
+document.getElementById('b-cheer').onclick = () => stage.cheer();
+document.getElementById('b-wave').onclick = () => stage.wave();
+document.getElementById('b-talk').onclick = () => stage.say(2600);
+document.getElementById('b-relax').onclick = () => { clearSeq(); stage.stopPoint(); };
+const mP = document.getElementById('m-point'), mM = document.getElementById('m-move');
+const setMode = m => { mode = m; mP.setAttribute('aria-pressed', m === 'point'); mM.setAttribute('aria-pressed', m === 'move'); };
+mP.onclick = () => setMode('point'); mM.onclick = () => setMode('move');
+stageSvg.addEventListener('pointerdown', e => { clearSeq(); const p = svgPoint(stageSvg, e);
+  if (mode === 'point') stage.pointAt(p.x, p.y);
+  else stage.moveTo(Math.max(110, Math.min(1090, p.x)), Math.max(130, Math.min(330, p.y - GROUND * SCALE))); });
+stageSvg.addEventListener('pointermove', e => { const p = svgPoint(stageSvg, e); stage.lookAt(p.x, p.y); });
+stageSvg.addEventListener('pointerleave', () => stage.lookAt(null));
+
+/* footprint trail from the pointing hand to its target */
+function drawTrail(t) {
+  const c = stage; if (!c.point) { trail.innerHTML = ''; return; }
+  const side = c.local(c.point).x >= 0 ? 'r' : 'l', h = c.h[side], a = c.handWorld(side), b = c.point;
+  const vx = b.x - a.x, vy = b.y - a.y, L = Math.hypot(vx, vy);
+  let out = `<circle cx="${b.x}" cy="${b.y}" r="${15 + Math.sin(t * 5) * 2.5}" fill="none" stroke="${C.frost}" stroke-width="3.5" opacity="${h.p}"/>`;
+  if (L > 90) { const ux = vx / L, uy = vy / L, ang = Math.atan2(vy, vx) * 180 / Math.PI, n = Math.floor((L - 70) / 26);
+    for (let i = 0; i < n; i++) { const dd = 44 + i * 26, o = i % 2 ? 5 : -5;
+      out += `<rect x="-7" y="-3" width="14" height="6" rx="3" fill="${C.n9}" opacity="${h.p * .9}" transform="translate(${a.x + ux * dd - uy * o} ${a.y + uy * dd + ux * o}) rotate(${ang + (i % 2 ? -12 : 12)})"/>`; } }
+  trail.innerHTML = out;
+}
+
+/* number keys: 1-9 pick avatars 1-9, 0 picks the tenth */
+addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || !/^[0-9]$/.test(e.key)) return;
+  const i = (+e.key + 9) % 10;
+  if (!AVATARS[i]) return;
+  select(i); live[i].bounce(1); stage.bounce(1);
+});
+
+select(0);
+let last = now();
+(function frame() {
+  const t = now(), dt = Math.min(.05, t - last); last = t;
+  for (const c of live) c.update(dt, t);
+  stage.update(dt, t); drawTrail(t);
+  requestAnimationFrame(frame);
+})();
+if (!reduced) setTimeout(demo, 700);
+</script>
+</body>
+</html>

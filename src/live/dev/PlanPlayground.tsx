@@ -6,7 +6,7 @@ import { PlanPanel } from '@/live/PlanPanel';
  * Dev playground (/dev/plan): the plan panel on a dark stage like the 3D view.
  *
  *   ?set=1|2|3      which sample plan (together they cover all eight demos); default: all three side by side
- *   ?active=1       index of the card Melissa is showing      ?done=0,2   indexes already shown
+ *   ?active=1       index of the card Sockie is showing      ?done=0,2   indexes already shown
  *   ?w=380&h=760    one panel at that size (omit h for its natural height)
  *   ?view=sizes     the chosen set at a spread of sizes, from 300 x 520 to a wide, short one
  *   ?phase=0.4      freeze every pictogram (active or not) at that point in its loop (0..1), for stills

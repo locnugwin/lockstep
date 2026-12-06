@@ -303,6 +303,11 @@ export interface AnchorInput {
   events?: SafetyEvent[];
   /** 'swing-outs': the review goes over swing-outs only, no knee buckle (mode 2) */
   focus?: ReviewFocus;
+  /**
+   * Seconds to add to the recording's clock when saying when something happened: an uploaded
+   * video's recording starts where the walker was first seen, not at 0:00 of the video.
+   */
+  timeOffset?: number;
 }
 
 export type ReviewFocus = 'all' | 'swing-outs';
@@ -311,7 +316,9 @@ export type ReviewFocus = 'all' | 'swing-outs';
  * Notable moments of this walk, in time order (ids a1, a2, ...). Always at least five, even
  * for a clean walk or a poor capture: the extremes are picked, however mild they are.
  */
-export function pickAnchors({ gait: g, session, events = [], focus = 'all' }: AnchorInput): Anchor[] {
+export function pickAnchors({ gait: g, session, events = [], focus = 'all', timeOffset = 0 }: AnchorInput): Anchor[] {
+  /** "about twelve seconds in", on the clock the person watches (the video's, for an upload) */
+  const sayAt = (at: number) => secondsIn(at + timeOffset);
   const limb = session.limb;
   const P = limb?.side ?? null;
   const { t, knee, trunkForward, trunkLateral } = g.series;
@@ -424,8 +431,8 @@ export function pickAnchors({ gait: g, session, events = [], focus = 'all' }: An
         negative: {
           title: 'Knee buckled',
           say: lurch
-            ? `${cap(secondsIn(w.t))}, your ${w.side} knee gave a little as you put weight on it, and you tipped forward. You caught yourself well, and that knee is the main thing I'd like us to work on.`
-            : `${cap(secondsIn(w.t))}, your ${w.side} knee gave a little as you stood on it. You caught it well, and it's the main thing I'd like us to work on.`,
+            ? `${cap(sayAt(w.t))}, your ${w.side} knee gave a little as you put weight on it, and you tipped forward. You caught yourself well, and that knee is the main thing I'd like us to work on.`
+            : `${cap(sayAt(w.t))}, your ${w.side} knee gave a little as you stood on it. You caught it well, and it's the main thing I'd like us to work on.`,
           stat: deg >= 3 ? { label: 'Extra knee bend', value: `${deg}°`, delta: null } : lurch?.trunkDeg != null ? { label: 'Trunk pitch', value: `${r0(lurch.trunkDeg)}°`, delta: null } : null,
         },
       },
@@ -481,7 +488,7 @@ export function pickAnchors({ gait: g, session, events = [], focus = 'all' }: An
         copy: {
           negative: {
             title: 'Leg swung out',
-            say: `${cap(secondsIn(worst.t))}, your ${worst.side} leg swung out to the side as it came through, about ${words(cm)} centimeters wide${times > 1 ? `, and it did that ${times === 2 ? 'twice' : `${words(times)} times`}` : ''}. Swinging wide costs energy and pulls your balance to the side.`,
+            say: `${cap(sayAt(worst.t))}, your ${worst.side} leg swung out to the side as it came through, about ${words(cm)} centimeters wide${times > 1 ? `, and it did that ${times === 2 ? 'twice' : `${words(times)} times`}` : ''}. Swinging wide costs energy and pulls your balance to the side.`,
             stat: { label: 'Swing out', value: `${cm} cm`, delta: times > 1 ? `${times} times` : null },
           },
         },
@@ -889,13 +896,13 @@ export function pickAnchors({ gait: g, session, events = [], focus = 'all' }: An
       const wholeWalk = d.wholeWalk ?? false;
       // (the window as it finally is: praise still never shows a fault)
       if (d.copy.positive && faults.some((x) => x >= t0 - PRAISE_GAP_S && x <= t1 + PRAISE_GAP_S)) d = { ...d, copy: { negative: d.copy.negative }, use: 'bad' };
-      return { ...d, id: `a${i + 1}`, t: r2(at), t0: r2(t0), t1: r2(t1), must: d.must ?? false, hardware: d.hardware ?? false, pause: d.pause ?? false, wholeWalk, timePhrase: wholeWalk ? null : secondsIn(at) };
+      return { ...d, id: `a${i + 1}`, t: r2(at), t0: r2(t0), t1: r2(t1), must: d.must ?? false, hardware: d.hardware ?? false, pause: d.pause ?? false, wholeWalk, timePhrase: wholeWalk ? null : sayAt(at) };
     });
 }
 
 // ---------------------------------------------------------------- the prompt
 
-/** which exercise Melissa acts out for each plan exercise (rig moves in src/avatar) */
+/** which exercise Sockie acts out for each plan exercise (rig moves in src/avatar) */
 const DEMO_MOVES: Record<string, ExerciseMove> = {
   'band-knee-extension': 'heel-raise', // pointing the foot against the band
   'band-knee-flexion': 'march', // bending the knee to lift the foot
@@ -915,7 +922,7 @@ export const demoFor = (e: Pick<Exercise, 'id' | 'category'>): ExerciseMove => D
 const doseText = (d: Exercise['dose']) =>
   `${d.sets} x ${d.reps ? `${d.reps} reps` : d.holdSeconds ? `${d.holdSeconds} s hold` : d.minutes ? `${d.minutes} min` : '1'}`;
 
-export const DEBRIEF_INSTRUCTIONS = `You are Melissa, a warm walking coach for people who use a lower-limb prosthesis. The person just finished a short walk in front of the cameras. You now talk them through a 3D replay of it, one short step at a time. Everything in "say" is spoken aloud by a text-to-speech voice; nothing is shown as text.
+export const DEBRIEF_INSTRUCTIONS = `You are Sockie, a warm walking coach for people who use a lower-limb prosthesis. The person just finished a walk: either a short walk in front of the cameras, or a video of their walk that they uploaded (SOURCE in the message says which). You now talk them through a replay of it, one short step at a time. Everything in "say" is spoken aloud by a text-to-speech voice; nothing is shown as text.
 
 OUTPUT FORMAT: JSON Lines only. One compact JSON object per line. No blank lines, no code fences, no commentary. Write the lines in exactly this order.
 
@@ -951,6 +958,8 @@ export interface PromptInput {
   plan: TrainingPlan | null;
   /** last session's measurements, when there is one */
   lastWeek?: Partial<Record<MetricKey, number>> | null;
+  /** a live capture on /live (the default), or a video the person uploaded on /assess */
+  source?: 'live' | 'upload';
 }
 
 /** the number shown on screen for an anchor, with the template's comparison for that tone (if it has one) */
@@ -975,7 +984,7 @@ const HEADLINES: [MetricKey, string, string][] = [
 export const pointOrder = (limb: Limb | null) => (limb ? ['positive', 'negative', 'positive', 'hardware', 'positive'] : ['positive', 'negative', 'positive', 'negative', 'positive']);
 
 /** The message for the model: the person, the numbers, the anchors and the plan, as compact tables. */
-export function buildDebriefPrompt({ firstName, session, anchors, plan, lastWeek }: PromptInput): string {
+export function buildDebriefPrompt({ firstName, session, anchors, plan, lastWeek, source = 'live' }: PromptInput): string {
   const limb = session.limb;
   const fmt = (v: number) => (Math.abs(v) >= 10 ? String(r0(v)) : String(r2(v)));
   const numbers = HEADLINES.flatMap(([k, label, unit]) => {
@@ -992,6 +1001,9 @@ export function buildDebriefPrompt({ firstName, session, anchors, plan, lastWeek
           `DEVICE: ${HARDWARE[limb.level].device}. For the hardware point say you noticed ONE of: ${HARDWARE[limb.level].noticed.map((x) => `"${x}"`).join(' / ')}. Then ask the prosthetist to ONE of: ${HARDWARE[limb.level].ask.join(' / ')}.`,
         ]
       : []),
+    source === 'upload'
+      ? 'SOURCE: a video of their walk that they uploaded. You talk them through their own video as it replays beside you, so say "in your video" rather than "in front of the cameras".'
+      : 'SOURCE: a live walk in front of the cameras, replayed in 3D.',
     `POINTS: ${pointOrder(limb).join(', ')}.`,
     ...(anchors.some((a) => a.must)
       ? [`NOTE: this walk had a stumble or a knee buckling (${anchors.filter((a) => a.must).map((a) => a.id).join(', ')}). Never call the whole walk steady, smooth or flawless. Only a "whole walk" anchor is about the walk in general, and its praise begins "For the rest of the walk"; every other positive is about its own moment. Speak of the stumble calmly, in plain words.`]

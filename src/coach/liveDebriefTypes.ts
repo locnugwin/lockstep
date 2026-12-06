@@ -1,15 +1,15 @@
 /**
- * The spoken debrief on /live: a short list of steps Melissa walks through over the 3D replay,
+ * The spoken debrief on /live: a short list of steps Sockie walks through over the 3D replay,
  * streamed from the server one step at a time (so the first can be said at once).
  * Types only, shared by the server (src/mastra) and the page (src/live): keep it import-free.
  */
 
 export type DebriefSide = 'left' | 'right';
 
-/** what Melissa points at on the replayed body */
+/** what Sockie points at on the replayed body */
 export type BodyPart = 'hip' | 'knee' | 'ankle' | 'foot' | 'socket' | 'trunk';
 
-/** moves Melissa can act out herself (src/avatar/rig.ts) to show an exercise */
+/** moves Sockie can act out herself (src/avatar/rig.ts) to show an exercise */
 export type ExerciseMove = 'squat' | 'balance' | 'heel-raise' | 'side-step' | 'march' | 'weight-shift' | 'stretch' | 'step-up';
 
 /** the step a correction redoes: a knee buckle (in that stance) or a swing-out (in that swing) */
@@ -71,9 +71,9 @@ export type DebriefStep =
        */
       correction?: { title: string; say: string; moment: CorrectedMoment } | null;
     }
-  /** Melissa pulls the training plan panel in */
+  /** Sockie pulls the training plan panel in */
   | { kind: 'plan'; say: string; title: string; exercises: PlanCard[] }
-  /** Melissa acts out exercise `index` of the plan step's cards */
+  /** Sockie acts out exercise `index` of the plan step's cards */
   | { kind: 'exercise'; say: string; index: number; demo: ExerciseMove }
   | { kind: 'outro'; say: string };
 
