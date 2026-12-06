@@ -6,10 +6,10 @@ import { COUNTDOWN_SECONDS, SafetyWatch, checkPosition, getWalkSeconds, lines, o
 import type { DebriefStep, DebriefStreamLine, PlanCard } from '@/coach/liveDebriefTypes';
 import { CameraTile } from '@/live/CameraTile';
 import { Celebration } from '@/live/Celebration';
-import { Melissa } from '@/live/Melissa';
+import { Sockie } from '@/live/Sockie';
 import { PlanPanel } from '@/live/PlanPanel';
 import SimStage from '@/live/SimStage';
-import type { MelissaHandle, MelissaMove, PageRect, SimHandle } from '@/live/types';
+import type { SockieHandle, PageRect, SimHandle } from '@/live/types';
 import { useLiveCams } from '@/live/useLiveCams';
 import type { Recording } from '@/pose/landmarks';
 import type { Limb } from '@/pose/limb';
@@ -18,7 +18,7 @@ import { useThumbsUp } from '@/pose/thumbsUp';
 /**
  * /live: a guided walk (30 seconds unless the developer settings say otherwise), start to finish on one screen.
  *
- *   Melissa roams the left third; on the right, the two cameras over the live 3D body.
+ *   Sockie roams the left third; on the right, the two cameras over the live 3D body.
  *   Tap her → she introduces herself → step into frame → thumbs up (checked by Gemini) →
  *   3-2-1 → walk → the cameras fold away, the 3D replay takes the whole right side,
  *   she hops into it and talks through what she saw, one step per Next (or Space): pointing
@@ -108,7 +108,7 @@ const homeZone = (home: PageRect): PageRect => ({ ...home, h: home.h * (home.h >
 const NEXT_BAR = 72;
 /** room for the plan panel on the right of the 3D view */
 const panelWidth = (sim: PageRect) => Math.round(Math.min(400, Math.max(280, sim.w * 0.4)));
-/** where Melissa may stand inside the 3D view (clear of the Next bar, and of the plan panel when it is in) */
+/** where Sockie may stand inside the 3D view (clear of the Next bar, and of the plan panel when it is in) */
 const simZone = (sim: PageRect, withPanel: boolean): PageRect => {
   const right = withPanel ? panelWidth(sim) + 28 : 12;
   return { x: sim.x + 12, y: sim.y + 12, w: Math.max(120, sim.w - 12 - right), h: Math.max(120, sim.h - 12 - NEXT_BAR) };
@@ -137,7 +137,7 @@ export default function LiveDemoPage() {
   }, []);
 
   const cams = useLiveCams({ limb: person.limb });
-  const melissa = useRef<MelissaHandle>(null);
+  const sockie = useRef<SockieHandle>(null);
   const sim = useRef<SimHandle>(null);
 
   // ---------- layout ----------
@@ -173,7 +173,7 @@ export default function LiveDemoPage() {
     // (at most a few seconds, in case the voice hangs)
     if (tone !== 'worry' && worry.current) await Promise.race([worry.current, sleep(9000)]);
     talking.current++;
-    const said = melissa.current?.speak(text, tone ? { tone } : undefined) ?? Promise.resolve();
+    const said = sockie.current?.speak(text, tone ? { tone } : undefined) ?? Promise.resolve();
     if (tone === 'worry') {
       const mine = said.catch(() => {});
       worry.current = mine;
@@ -193,7 +193,7 @@ export default function LiveDemoPage() {
     if (stageRef.current !== 'idle') return;
     const id = ++run.current;
     go('intro');
-    void melissa.current?.perform('wave', 1400);
+    void sockie.current?.perform('wave', 1400);
     for (const line of lines.intro(person.name, getWalkSeconds())) {
       await say(line);
       if (run.current !== id) return;
@@ -239,7 +239,7 @@ export default function LiveDemoPage() {
     const id = ++run.current;
     setCount(0);
     go('countdown');
-    void melissa.current?.perform('cheer', 1200);
+    void sockie.current?.perform('cheer', 1200);
     await say(lines.yourTurn);
     if (run.current !== id) return;
     for (let i = 0; i < COUNTDOWN_SECONDS; i++) {
@@ -267,9 +267,9 @@ export default function LiveDemoPage() {
     const id = ++run.current;
     go('demo');
     // have the countdown's words ready so each lands on its number
-    for (const line of [lines.yourTurn, ...lines.count, lines.off]) melissa.current?.prefetch(line);
+    for (const line of [lines.yourTurn, ...lines.count, lines.off]) sockie.current?.prefetch(line);
     const spoken = say(lines.demo);
-    await melissa.current?.walkBars();
+    await sockie.current?.walkBars();
     if (run.current !== id) return;
     await spoken;
     if (run.current !== id) return;
@@ -353,7 +353,7 @@ export default function LiveDemoPage() {
   const playStep = useCallback(
     async (i: number) => {
       const step = steps.current[i];
-      const m = melissa.current;
+      const m = sockie.current;
       const s = sim.current;
       if (!step || !m) return;
       const id = ++run.current;
@@ -487,7 +487,7 @@ export default function LiveDemoPage() {
         go('done');
       } else {
         awaited.current = i;
-        void melissa.current?.perform('think', 2500);
+        void sockie.current?.perform('think', 2500);
       }
     },
     [playStep, go],
@@ -500,7 +500,7 @@ export default function LiveDemoPage() {
         setStepCount(steps.current.length);
         const i = steps.current.length - 1;
         // the first lines are fetched ahead; later ones as she gets near them
-        if (i <= 1 || i === atRef.current + 1) melissa.current?.prefetch(line.step.say);
+        if (i <= 1 || i === atRef.current + 1) sockie.current?.prefetch(line.step.say);
         if (awaited.current === i) showStep(i);
       } else if (line.type === 'done' || line.type === 'error') {
         streamOver.current = true;
@@ -515,14 +515,14 @@ export default function LiveDemoPage() {
 
   const next = useCallback(() => {
     if (stageRef.current !== 'debrief') return;
-    melissa.current?.stop();
+    sockie.current?.stop();
     showStep(atRef.current + 1);
   }, [showStep]);
   /** the step before, said and shown again (from the end too) */
   const back = useCallback(() => {
     const s = stageRef.current;
     if ((s !== 'debrief' && s !== 'done') || atRef.current <= 0) return;
-    melissa.current?.stop();
+    sockie.current?.stop();
     if (s === 'done') go('debrief');
     showStep(atRef.current - 1);
   }, [showStep, go]);
@@ -567,7 +567,7 @@ export default function LiveDemoPage() {
     await Promise.all([spoken, sleep(900)]);
     if (run.current !== id) return;
     const box = rectOf(simRef.current);
-    if (box) await melissa.current?.setZone(landing(box), { hop: true });
+    if (box) await sockie.current?.setZone(landing(box), { hop: true });
     if (run.current !== id) return;
     setWhere('sim');
     go('debrief');
@@ -596,10 +596,10 @@ export default function LiveDemoPage() {
     // the buckle and swing-out lines are said the moment they're needed: have the voice ready
     const turn = lineTurn.current;
     for (let k = 0; k < 2; k++) {
-      melissa.current?.prefetch(pick(lines.giveWay, turn.buckle + k));
-      melissa.current?.prefetch(pick(lines.stumble, turn.stumble + k));
+      sockie.current?.prefetch(pick(lines.giveWay, turn.buckle + k));
+      sockie.current?.prefetch(pick(lines.stumble, turn.stumble + k));
     }
-    for (let k = 0; k < SWING_OUT_CALLS; k++) melissa.current?.prefetch(pick(lines.swingOut, turn.swing + k));
+    for (let k = 0; k < SWING_OUT_CALLS; k++) sockie.current?.prefetch(pick(lines.swingOut, turn.swing + k));
     /** react to one safety event; false when the walk is over (a fall) */
     const react = (e: SafetyEvent, t: number) => {
       if (e.kind === 'fall') {
@@ -690,9 +690,9 @@ export default function LiveDemoPage() {
   const again = useCallback(async () => {
     run.current++;
     stream.current?.abort();
-    melissa.current?.stop();
-    melissa.current?.pointAt(null);
-    melissa.current?.setIdle(true);
+    sockie.current?.stop();
+    sockie.current?.pointAt(null);
+    sockie.current?.setIdle(true);
     sim.current?.setFlare(null);
     cams.cancelCapture();
     setPlan(null);
@@ -709,7 +709,7 @@ export default function LiveDemoPage() {
     await sleep(780);
     if (run.current !== id) return;
     const box = rectOf(homeRef.current);
-    if (box) await melissa.current?.setZone(homeZone(box), { hop: true });
+    if (box) await sockie.current?.setZone(homeZone(box), { hop: true });
     setWhere('home');
     void say(lines.again);
   }, [go, say, cams]);
@@ -774,7 +774,7 @@ export default function LiveDemoPage() {
     const s = stageRef.current;
     if (s === 'idle') void startIntro();
     else if (s === 'ready' && talking.current === 0) void say(pick(lines.reminders, Math.floor(Math.random() * 4)));
-    else if (talking.current === 0) void melissa.current?.perform('wave', 1200);
+    else if (talking.current === 0) void sockie.current?.perform('wave', 1200);
   };
 
   const prosthetic = person.limb?.side ?? null;
@@ -794,7 +794,7 @@ export default function LiveDemoPage() {
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-[#f7f5f1] p-3 md:flex-row md:p-5">
-      {/* Melissa's panel. She is drawn on a layer above the page and roams this space; the panel
+      {/* Sockie's panel. She is drawn on a layer above the page and roams this space; the panel
           folds away when the replay takes over the whole screen. */}
       <div
         ref={homeRef}
@@ -903,7 +903,7 @@ export default function LiveDemoPage() {
         </div>
       )}
 
-      {(home.w > 0 || review) && <Melissa ref={melissa} zone={zone} onTap={onTap} hint={stage === 'idle' ? 'Tap Melissa to say hello' : null} />}
+      {(home.w > 0 || review) && <Sockie ref={sockie} zone={zone} onTap={onTap} hint={stage === 'idle' ? 'Tap Sockie to say hello' : null} />}
 
       <div className="absolute top-6 left-6 z-40 flex items-center gap-2.5 md:top-9 md:left-9">
         <Link to="/" aria-label="Back to home" className={PILL}>
@@ -914,7 +914,7 @@ export default function LiveDemoPage() {
         </Link>
         <button
           onClick={() => {
-            melissa.current?.setMuted(!muted);
+            sockie.current?.setMuted(!muted);
             mutedRef.current = !muted;
             if (!muted) scrapeSound.current?.pause();
             setMuted(!muted);
@@ -932,17 +932,16 @@ export default function LiveDemoPage() {
 
       {party && <Celebration onDone={() => setParty(false)} />}
 
-      {/* avatar picker and voice tuning: press "s". (The moves it lists are the boxed avatars'; Melissa
+      {/* avatar picker and voice tuning: press "s". (The moves it lists are the boxed avatars'; Sockie
           here acts out the ones she knows.) */}
-      <DevSettings onSpeak={(text) => void melissa.current?.speak(text)} onMove={(move) => MOVES.has(move) && void melissa.current?.perform(move as MelissaMove)} />
+      <DevSettings onSpeak={(text) => void sockie.current?.speak(text)} onMove={(move) => void sockie.current?.perform(move)} />
     </div>
   );
 }
 
 // ---------- pieces ----------
 
-/** the moves Melissa can act out when asked from the developer settings */
-const MOVES = new Set<string>(['squat', 'balance', 'heel-raise', 'side-step', 'march', 'weight-shift', 'stretch', 'step-up', 'cheer', 'wave', 'nod', 'think', 'peek']);
+/** the moves Sockie can act out when asked from the developer settings */
 
 const PILL =
   'inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-medium text-ink shadow-[0_2px_10px_rgba(46,52,64,0.12)] transition hover:bg-tide-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tide active:scale-95';

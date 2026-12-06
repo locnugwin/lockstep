@@ -2,9 +2,9 @@ import { Children, Fragment, isValidElement, type CSSProperties, type ReactNode,
 import type { ExerciseMove, PlanCard } from '@/coach/liveDebriefTypes';
 
 /**
- * The training plan panel Melissa drags in from the right at the end of the debrief (/live).
+ * The training plan panel Sockie drags in from the right at the end of the debrief (/live).
  * Purely presentational: the page positions and translates the root, this draws what is on it.
- * Nothing here is read aloud (Melissa says it all), so every card is a picture first: a looping
+ * Nothing here is read aloud (Sockie says it all), so every card is a picture first: a looping
  * pictogram of the move, the dose as a glyph, the week as dots.
  *
  * Styling lives in one stylesheet below rather than in utility classes because nearly all of it
@@ -15,7 +15,7 @@ export type PlanPanelProps = {
   ref?: Ref<HTMLDivElement>;
   title: string;
   exercises: PlanCard[];
-  /** index of the card Melissa is acting out, or null */
+  /** index of the card Sockie is acting out, or null */
   active: number | null;
   /** indexes already shown */
   done?: number[];
@@ -51,7 +51,7 @@ export function PlanPanel({ ref, title, exercises, active, done = [], className,
         {CSS}
       </style>
       <div className="pp-shell">
-        {/* where Melissa's hand holds the panel; the page can find it by the data attribute */}
+        {/* where Sockie's hand holds the panel; the page can find it by the data attribute */}
         <div className="pp-rail" aria-hidden="true">
           <span className="pp-grip" data-plan-handle="" />
         </div>
@@ -82,7 +82,7 @@ export function PlanPanel({ ref, title, exercises, active, done = [], className,
 
 // ------------------------------------------------------------------ card
 
-/** active: Melissa is showing it. idle: nothing is being shown yet (the plan is being introduced).
+/** active: Sockie is showing it. idle: nothing is being shown yet (the plan is being introduced).
  *  rest: another card is being shown. done: already shown. Only an active card's pictogram moves. */
 type CardState = 'active' | 'idle' | 'rest' | 'done';
 
@@ -106,7 +106,7 @@ function Card({ card, index, week, state }: { card: PlanCard; index: number; wee
           {state === 'active' ? (
             <span className="pp-status pp-status-live" aria-hidden="true">
               <span className="pp-ping" />
-              <MelissaMark />
+              <SockieMark />
             </span>
           ) : state === 'done' ? (
             <span className="pp-status pp-status-done" aria-hidden="true">
@@ -234,7 +234,7 @@ function DoseGlyph({ card }: { card: PlanCard }) {
   );
 }
 
-/** Melissa's pointing hand (a round palm with one finger out), as on the avatar. */
+/** Sockie's pointing hand (a round palm with one finger out), as on the avatar. */
 function PointerMark() {
   return (
     <svg viewBox="0 0 18 12" className="pp-why-mark" aria-hidden="true">
@@ -244,10 +244,10 @@ function PointerMark() {
   );
 }
 
-/** A thumbnail of Melissa's socket and face, for the card she is acting out. */
-function MelissaMark() {
+/** A thumbnail of Sockie's socket and face, for the card she is acting out. */
+function SockieMark() {
   return (
-    <svg viewBox="-74 -150 148 152" className="pp-melissa">
+    <svg viewBox="-74 -150 148 152" className="pp-sockie">
       <path
         d="M-62 -128 C-31 -114 31 -118 62 -142 C70 -90 62 -42 46 -16 Q40 -4 24 -2 L-24 -2 Q-40 -4 -46 -16 C-62 -50 -68 -90 -62 -128Z"
         fill="var(--pp-tide)"
@@ -289,7 +289,7 @@ function WeekGrid({ exercises, weeks, active }: { exercises: PlanCard[]; weeks: 
 
 // ------------------------------------------------------------------ pictograms
 //
-// A little figure on a 120 x 120 stage with the floor at y = 104: dark head and trunk, Melissa's
+// A little figure on a 120 x 120 stage with the floor at y = 104: dark head and trunk, Sockie's
 // floating hands, one ordinary leg and one prosthetic leg in her colours (blue socket, pylon, red
 // trainer). Every part is drawn standing straight; joints nest and turn about their rest position,
 // so a chain rooted at a planted foot keeps that foot planted.
@@ -297,7 +297,7 @@ function WeekGrid({ exercises, weeks, active }: { exercises: PlanCard[]; weeks: 
 // Built to be cheap over the live 3D canvas (Firefox, integrated GPU). A joint is an HTML <div>
 // the size of the stage holding small static <svg> layers, not an SVG <g>: transforms on HTML
 // boxes animate on the compositor, where transforms inside an SVG repaint it on the main thread
-// every frame. Only the card Melissa is showing animates; every other card has no animation at
+// every frame. Only the card Sockie is showing animates; every other card has no animation at
 // all and simply sits in its key pose (the inline transform).
 //
 // Motion is CSS only: each joint lists its poses and one of four timelines steps through them
@@ -312,7 +312,7 @@ const FAR = '#97a3b8';
 const SOCKET = '#5e81ac';
 const PYLON = '#81a1c1';
 const SHOE = '#bf616a';
-const SOLE = '#8a3c46'; // darker than Melissa's pale sole, which reads as a gap under the shoe on a light tile
+const SOLE = '#8a3c46'; // darker than Sockie's pale sole, which reads as a gap under the shoe on a light tile
 const HAND = '#88c0d0';
 const HAND_FAR = '#6aa5b8';
 
@@ -1119,7 +1119,7 @@ const CSS = `
   .pp-why > span { -webkit-line-clamp: 1; }
   .pp-dose-glyph { width: 36px; height: 36px; }
 }
-/* tight and narrow: Melissa says the how-to anyway, so its line goes to the reason instead */
+/* tight and narrow: Sockie says the how-to anyway, so its line goes to the reason instead */
 @container ppcard (max-height: 158px) and (max-width: 300px) {
   .pp-how { display: none; }
   .pp-why > span { -webkit-line-clamp: 2; }

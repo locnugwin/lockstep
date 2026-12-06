@@ -7,9 +7,11 @@ import { DebriefAssembler, buildDebriefPrompt, pickAnchors } from '../coach/live
 import type { DebriefStep, DebriefStreamLine } from '../coach/liveDebriefTypes';
 import { analyzeSession } from '../coach/session';
 import { DEMO_USER_ID, coachStore, newSessionId } from '../coach/store';
+import { archiveSession } from '../coach/tiger';
 import type { Limb } from '../pose/limb';
 import { elevenlabs } from './elevenlabs';
 import { thumbsUpSchema } from './agents/gesture-agent';
+import { videoCheckSchema } from './agents/video-check-agent';
 
 /**
  * The app's API (the browser reaches it through Vite's /coach proxy):
@@ -17,8 +19,11 @@ import { thumbsUpSchema } from './agents/gesture-agent';
  *   POST /coach/sessions                analyse a captured walk  { recording } → { sessionId, session }
  *   GET  /coach/sessions/:id            recording, analysis, steps and debrief (if made)
  *   POST /coach/sessions/:id/debrief    the coach's debrief (cached; ?fresh=1 to redo)
- *   POST /coach/live-debrief            { recording, events? } → the spoken debrief for /live, streamed as NDJSON
- *                                       (one DebriefStreamLine per line; the first step is out in well under a second)
+ *   POST /coach/live-debrief            { recording, events?, source?, timeOffset? } → the spoken debrief, streamed as NDJSON
+ *                                       (one DebriefStreamLine per line; the first step is out in well under a second).
+ *                                       source 'upload' (from /assess) words it for an uploaded video, whose clock starts
+ *                                       timeOffset seconds before the recording's
+ *   POST /coach/video-check             { images, duration } (frames of an uploaded video) → does it show someone walking? (Gemini)
  *   POST /coach/speak                   a line of the coach's speech  { text, voiceId?, modelId?, voiceSettings? } → MP3 audio (ElevenLabs)
  *   GET  /coach/voice                   the default voice and model
  *   POST /coach/gesture                 { image } (a close-up of the raised hand) → is this a thumbs up? (Gemini; starts the capture)
@@ -36,7 +41,7 @@ const recordingSchema = z.object({
   createdAt: z.number(),
 });
 
-// Melissa's voice. Any ElevenLabs voice id works; ELEVENLABS_VOICE_ID overrides this one.
+// Sockie's voice. Any ElevenLabs voice id works; ELEVENLABS_VOICE_ID overrides this one.
 // Flash is the low-latency model: a short line comes back in well under a second.
 const VOICE_ID = process.env.ELEVENLABS_VOICE_ID ?? 'TMYsyMESG0dSanUpS1g6';
 const VOICE_MODEL = process.env.ELEVENLABS_MODEL_ID ?? process.env.ELEVENLABS_MODEL ?? 'eleven_v3_conversational';
@@ -64,7 +69,14 @@ const safetyEventSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('lost'), t: time }),
 ]);
 // focus 'swing-outs': the review leaves knee buckles out (mode 2)
-const liveDebriefSchema = z.object({ recording: recordingSchema, events: z.array(safetyEventSchema).max(50).optional(), focus: z.enum(['all', 'swing-outs']).optional() });
+// source 'upload': a video from /assess, whose clock starts timeOffset seconds before the recording's
+const liveDebriefSchema = z.object({
+  recording: recordingSchema,
+  events: z.array(safetyEventSchema).max(50).optional(),
+  focus: z.enum(['all', 'swing-outs']).optional(),
+  source: z.enum(['live', 'upload']).optional(),
+  timeOffset: z.number().min(0).max(3600).optional(),
+});
 
 // The live debrief has to keep talking: if the model has not finished a step this soon after
 // being asked, or goes quiet for this long mid-stream, the rest comes from templates.
@@ -131,8 +143,10 @@ export const coachRoutes = [
       const recording = { ...body.data.recording, prostheticSide: limb?.side, limb: limb ?? undefined };
       const { session, gait } = analyzeSession(recording, { limb, plan });
       const id = newSessionId();
-      await coachStore.saveSession({ id, userId, recording, session, steps: gait.steps, debrief: null });
+      const stored = { id, userId, recording, session, steps: gait.steps, debrief: null };
+      await coachStore.saveSession(stored);
       const mastra = c.get('mastra');
+      archiveSession(stored, { source: 'capture' }, mastra.getLogger()); // a copy for later analysis; not waited for
       runDebrief(mastra, id).catch((e) => mastra.getLogger().error(`Debrief ${id} failed: ${e}`));
       return c.json({ sessionId: id, session }, 201);
     },
@@ -198,7 +212,7 @@ export const coachRoutes = [
               const { session, gait } = analyzeSession(recording, { limb, plan });
               marks.analysed = Date.now() - started;
               const id = newSessionId();
-              const anchors = pickAnchors({ gait, session, events: body.data.events, focus: body.data.focus });
+              const anchors = pickAnchors({ gait, session, events: body.data.events, focus: body.data.focus, timeOffset: body.data.timeOffset });
               assembler = new DebriefAssembler({ anchors, session, plan, firstName: profile?.firstName ?? null });
 
               // ask the model before anything else waits on the disk: its first words are what the person is waiting for
@@ -206,7 +220,7 @@ export const coachRoutes = [
               const asked = Date.now();
               // last session's numbers, so "better than last week" can be true where it is known
               const lastWeek = userId === DEMO_USER_ID ? [...DEMO_HISTORY].sort((a, b) => b.date.localeCompare(a.date))[0]?.values : null;
-              const prompt = buildDebriefPrompt({ firstName: profile?.firstName ?? null, session, anchors, plan, lastWeek });
+              const prompt = buildDebriefPrompt({ firstName: profile?.firstName ?? null, session, anchors, plan, lastWeek, source: body.data.source });
               const ask = () =>
                 mastra.getAgent('debriefAgent').stream(prompt, {
                   abortSignal: giveUp,
@@ -221,7 +235,10 @@ export const coachRoutes = [
 
               // saved like any other session (the replay and the old debrief page can load it), but
               // the slow written debrief is not started: this stream is the debrief
-              await coachStore.saveSession({ id, userId, recording, session, steps: gait.steps, debrief: null });
+              const stored = { id, userId, recording, session, steps: gait.steps, debrief: null };
+              await coachStore.saveSession(stored);
+              // a copy for later analysis; not waited for
+              archiveSession(stored, { source: body.data.source ?? 'live', events: body.data.events }, log);
               send({ type: 'session', sessionId: id });
               marks.session = Date.now() - started;
               // said at once, while the model is still thinking
@@ -375,6 +392,45 @@ export const coachRoutes = [
         const why = e instanceof Error ? e.message : String(e);
         c.get('mastra').getLogger().warn(`Thumbs-up check failed: ${why}`);
         return c.json({ error: `Gesture check unavailable: ${why.slice(0, 300)}` }, 502);
+      }
+    },
+  }),
+
+  registerApiRoute('/coach/video-check', {
+    method: 'POST',
+    handler: async (c) => {
+      // a few small JPEG frames spread over the uploaded video, in time order
+      const dataUrl = z.string().regex(/^data:image\/(jpeg|png|webp);base64,/).max(1_500_000);
+      const body = z
+        .object({ images: z.array(dataUrl).min(1).max(8), duration: z.number().positive().max(36000) })
+        .safeParse(await c.req.json().catch(() => null));
+      if (!body.success) return c.json({ error: 'Expected { images, duration }: up to 8 frames of the video as image data URLs' }, 400);
+      if (!hasGoogleKey()) return c.json({ error: 'GOOGLE_API_KEY is not set' }, 503);
+      const started = Date.now();
+      const { images, duration } = body.data;
+      try {
+        const res = await c.get('mastra').getAgent('videoCheckAgent').generate(
+          [
+            {
+              role: 'user',
+              content: [
+                ...images.map((image) => ({ type: 'image' as const, image, mimeType: image.slice(5, image.indexOf(';')) })),
+                { type: 'text' as const, text: `These are ${images.length} frames, in order, from a ${Math.round(duration)} second video. Does it show a person walking?` },
+              ],
+            },
+          ],
+          {
+            structuredOutput: { schema: videoCheckSchema },
+            providerOptions: { google: { thinkingConfig: { thinkingLevel: 'minimal' } } },
+            modelSettings: { temperature: 0, timeout: { totalMs: 12000 } },
+          },
+        );
+        if (!res.object) return c.json({ error: 'No answer from the model' }, 502);
+        return c.json({ ...res.object, ms: Date.now() - started });
+      } catch (e) {
+        const why = e instanceof Error ? e.message : String(e);
+        c.get('mastra').getLogger().warn(`Video check failed: ${why}`);
+        return c.json({ error: `Video check unavailable: ${why.slice(0, 300)}` }, 502);
       }
     },
   }),

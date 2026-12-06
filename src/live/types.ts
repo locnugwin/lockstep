@@ -8,8 +8,8 @@ import type { Buckle, SwingOut } from '@/coach/buckles';
 /**
  * Contracts between the pieces of the /live page (src/pages/LiveDemoPage.tsx):
  *   useLiveCams  two cameras tracked natively, the live 3D feed, and the timed capture
- *   SimStage     the 3D body: live while the cameras run, then a replay Melissa talks over
- *   Melissa      the coach avatar, roaming the page on a layer above everything
+ *   SimStage     the 3D body: live while the cameras run, then a replay Sockie talks over
+ *   Sockie      the coach avatar, roaming the page on a layer above everything
  *   PlanPanel    the training plan she pulls in
  */
 
@@ -106,11 +106,11 @@ export interface SimHandle {
   project(part: BodyPart, side: DebriefSide | null): PagePoint | null;
 }
 
-// ---------------------------------------------------------------- Melissa
+// ---------------------------------------------------------------- Sockie
 
-export type MelissaMove = ExerciseMove | 'cheer' | 'wave' | 'nod' | 'think' | 'peek';
+export type SockieMove = ExerciseMove | 'cheer' | 'wave' | 'nod' | 'think' | 'peek';
 
-export interface MelissaHandle {
+export interface SockieHandle {
   /** say a line: voice, mouth, and the running caption above her head; resolves when it has been said */
   speak(text: string, opts?: { tone?: 'worry' }): Promise<void>;
   /** fetch a line's audio ahead of time so speak() starts at once */
@@ -127,8 +127,12 @@ export interface MelissaHandle {
    * `avoid` is the thing the spot is on (e.g. the whole replayed body): she stands clear of it.
    */
   pointAt(target: (() => PagePoint | null) | null, opts?: { avoid?: () => PageRect | null }): void;
-  /** act something out on the spot; resolves when done (`ms` overrides its usual length) */
-  perform(move: MelissaMove, ms?: number): Promise<void>;
+  /**
+   * Act something out on the spot; resolves when done (`ms` overrides its usual length). Besides
+   * the exercises and gestures, any of the chosen avatar's own moves (src/avatar/characters) by
+   * its id, and 'bounce'. A move this avatar does not have resolves at once.
+   */
+  perform(move: SockieMove | (string & {}), ms?: number): Promise<void>;
   /**
    * Pull something in: she goes to `from`, grabs, and hops to `to`; `onMove` is called every
    * frame with her pulling hand's page position so the thing can follow it.

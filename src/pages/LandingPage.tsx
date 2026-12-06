@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import Logo from '../components/Logo';
-import { Melissa } from '@/live/Melissa';
-import type { MelissaHandle, MelissaMove, PageRect } from '@/live/types';
+import { Sockie } from '@/live/Sockie';
+import type { SockieHandle, SockieMove, PageRect } from '@/live/types';
 
 function Accent({ children }: { children: string }) {
   return (
@@ -58,7 +58,7 @@ export default function LandingPage() {
 }
 
 // ---------------------------------------------------------------------------
-// Melissa has the run of the page: she leaps in a couple of seconds after it loads, then hops
+// Sockie has the run of the page: she leaps in a couple of seconds after it loads, then hops
 // about, points at things, plays with the letters and buttons (now and then jumping on a letter
 // until it is flat, then letting it spring back), shows off her moves, and says
 // something in her speech bubble now and then (no voice here: nobody has pressed anything yet).
@@ -68,9 +68,9 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 const pick = <T,>(list: readonly T[]) => list[Math.floor(Math.random() * list.length)];
 
-const MOVES: MelissaMove[] = ['wave', 'cheer', 'squat', 'balance', 'heel-raise', 'side-step', 'march', 'weight-shift', 'stretch', 'step-up', 'nod', 'think', 'peek'];
+const MOVES: SockieMove[] = ['wave', 'cheer', 'squat', 'balance', 'heel-raise', 'side-step', 'march', 'weight-shift', 'stretch', 'step-up', 'nod', 'think', 'peek'];
 const LINES = {
-  hello: ["Hi! I'm Melissa.", 'Oh, hello! I was just warming up.', "Hi there! I'm Melissa, your walking coach."],
+  hello: ["Hi! I'm Sockie.", 'Oh, hello! I was just warming up.', "Hi there! I'm Sockie, your walking coach."],
   idle: [
     'Every step, together.',
     'Thirty seconds of walking is all I need.',
@@ -152,7 +152,7 @@ const sideSpot = (): { x: number; y: number } => {
 };
 
 function Mascot() {
-  const melissa = useRef<MelissaHandle>(null);
+  const sockie = useRef<SockieHandle>(null);
   // she waits off the left edge of the page, then leaps in
   const [zone, setZone] = useState<PageRect | null>(null);
 
@@ -165,7 +165,7 @@ function Mascot() {
     };
 
     /** go and prod something on the page, and say a word about it now and then */
-    const play = async (m: MelissaHandle, el: Element) => {
+    const play = async (m: SockieHandle, el: Element) => {
       const spot = { x: 0, y: 0 };
       m.pointAt(
         () => {
@@ -188,7 +188,7 @@ function Mascot() {
     };
 
     /** the lamp gag: she jumps on a letter, bounces it flatter three times, hops off, and it springs back */
-    const squish = async (m: MelissaHandle, el: Element) => {
+    const squish = async (m: SockieHandle, el: Element) => {
       const mine: Animation[] = [];
       await m.stomp(
         () => (alive ? boxOf(el) : null),
@@ -217,7 +217,7 @@ function Mascot() {
       const full = viewport();
       setZone({ x: -420, y: 0, w: 400, h: full.h });
       await wait(120);
-      const m = melissa.current;
+      const m = sockie.current;
       if (!m) return;
       m.setMuted(true);
       m.setIdle(false);
@@ -264,5 +264,5 @@ function Mascot() {
     };
   }, []);
 
-  return zone && <Melissa ref={melissa} zone={zone} />;
+  return zone && <Sockie ref={sockie} zone={zone} />;
 }

@@ -80,6 +80,9 @@ export const clyde: Character = {
     spring: 330,
     squash: 0.5,
     center: [0, -20],
+    top: -140,
+    handScale: 1.35,
+    foot: 6,
   },
   Art,
 
@@ -105,17 +108,21 @@ export const clyde: Character = {
       // no eyes to look with: the whole head turns a little toward what he's watching
       head.setAttribute('transform', `translate(${f.look.x * 0.9} ${f.look.y * 0.5 + shrug * 5}) rotate(${f.look.x * 1.6 - lean * 8} 0 -66)`);
 
-      // legs: stride when walking, tuck in the air
+      // legs: stride when walking, tuck in the air, and bend at the knee as the body sinks into a crouch
+      // (the rig lowers all of him by `sink`, so the feet come up by as much to stay on the floor)
       const tuck = clamp((f.air - 4) / 40);
+      const sink = f.sink ?? 0;
+      const heel = ((f.heel ?? 0) * Math.PI) / 180;
       const knee = f.dir >= 0 ? -1 : 1;
       for (const side of ['l', 'r'] as const) {
         const sign = side === 'l' ? -1 : 1;
         const swing = f.stride + (sign > 0 ? Math.PI : 0);
         const x = sign * STANCE * (1 - f.moving * 0.45) + Math.sin(swing) * 15 * f.moving * Math.sign(f.dir || 1) + sign * tuck * 9;
-        const y = 86 - Math.max(0, Math.cos(swing)) * 9 * f.moving - tuck * 20;
+        const y = Math.min(HIP_Y + LEG * 2 - 0.5, 86 - sink) - Math.max(0, Math.cos(swing)) * 9 * f.moving - tuck * 20;
         const [kx, ky] = joint(0, HIP_Y, x, y, LEG, LEG, f.moving > 0.05 ? knee : sign > 0 ? -1 : 1);
         const toe = f.moving > 0.3 ? Math.sign(f.dir || 1) : sign;
-        legs[side].setAttribute('d', `M0 ${HIP_Y} L${kx} ${ky} L${x} ${y} L${x + toe * 9} ${y}`);
+        // up on his toes, the foot points down from the ankle
+        legs[side].setAttribute('d', `M0 ${HIP_Y} L${kx} ${ky} L${x} ${y} L${x + toe * 9 * Math.cos(heel)} ${y + 9 * Math.sin(heel)}`);
       }
 
       // arms follow the hands, elbows out

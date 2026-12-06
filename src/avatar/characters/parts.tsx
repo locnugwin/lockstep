@@ -1,8 +1,11 @@
-import type { ComponentType, ReactNode } from 'react';
+import { createContext, useContext, type ComponentType, type ReactNode, type SVGAttributes } from 'react';
 import type { Animator, AvatarRig, RigShape } from '@/avatar/rig';
 
 /** One of a character's own moves: its animator plays it out, and `also` is what the rest of the rig does meanwhile. */
-export type Move = { id: string; label: string; ms: number; also?: (rig: AvatarRig) => void };
+export type Move = { id: string; label: string; ms: number; also?: (rig: Actor) => void };
+
+/** What a character's own moves need of whichever rig is holding it: the boxed AvatarRig, or SockieRig on /live. */
+export type Actor = { act(name: string, ms: number): void; smile(ms?: number): void };
 
 /** The room an avatar has to wander in: how far left and right it may stand, and the panel's width. */
 export type Stage = { min: number; max: number; width: number };
@@ -27,14 +30,41 @@ export type Character = {
   /** something to do while nobody is talking */
   idle: (rig: AvatarRig, stage: Stage) => void;
   /** how a line is met as it starts, and once it has been said in full */
-  onSpeak?: (rig: AvatarRig) => void;
-  onSpoken?: (rig: AvatarRig) => void;
+  onSpeak?: (rig: Actor) => void;
+  onSpoken?: (rig: Actor) => void;
   /** what it says when tapped */
   tapLines: string[];
 };
 
+/**
+ * Set around an avatar drawn on /live's roaming layer (src/live/Sockie.tsx): its Body then comes
+ * out in the groups SockieRig moves, and these attributes go on the part of it that takes taps.
+ */
+export const LiveBody = createContext<SVGAttributes<SVGGElement> | null>(null);
+
 /** The groups every avatar is built from: `children` squash with the body, `loose` parts (hands) don't. */
 export function Body({ shadow, children, loose }: { shadow: number; children: ReactNode; loose?: ReactNode }) {
+  const live = useContext(LiveBody);
+  if (live)
+    return (
+      <>
+        {/* a mid grey, so it darkens the light page and still shows, faintly lighter, on the dark 3D view */}
+        <ellipse data-av="shadow" cx={0} cy={92} rx={shadow} ry={7} fill="#6b7385" opacity={0.26} />
+        {/* a faint light rim: these are drawn for a light panel, and ink lines would vanish over the dark 3D view */}
+        <g data-av="air" style={{ filter: 'drop-shadow(0 0 1.4px rgb(255 255 255 / 0.75))' }}>
+          <g data-av="spin" className="outline-none" {...live}>
+            <g data-av="tilt">
+              <g data-av="upper">
+                <g data-av="top">
+                  <g data-av="squash">{children}</g>
+                </g>
+                {loose}
+              </g>
+            </g>
+          </g>
+        </g>
+      </>
+    );
   return (
     <>
       <ellipse data-av="shadow" cx={0} cy={92} rx={shadow} ry={7} className="fill-ink" opacity={0.13} />
@@ -98,7 +128,7 @@ export function pick(options: [weight: number, run: () => void][]) {
 }
 
 /** Start one of a character's own moves. */
-export function play(rig: AvatarRig, move: Move) {
+export function play(rig: Actor, move: Move) {
   rig.act(move.id, move.ms);
   move.also?.(rig);
 }
