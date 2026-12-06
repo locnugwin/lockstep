@@ -228,6 +228,32 @@ export default function LiveDemoPage() {
   const [doneCards, setDoneCards] = useState<number[]>([]);
   const [shown, setShown] = useState<DebriefStep | null>(null);
 
+  /** the plan panel in its place on the right, whatever it was doing */
+  const dockPanel = useCallback(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    panel.style.transition = '';
+    panel.style.translate = '';
+    setPanelIn(true);
+  }, []);
+
+  /** the replayed body's box on the page, so she can stand beside it instead of on it */
+  const bodyBox = useCallback((): PageRect | null => {
+    const s = sim.current;
+    if (!s) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const part of ['trunk', 'hip', 'knee', 'foot'] as const)
+      for (const side of ['left', 'right'] as const) {
+        const p = s.project(part, side);
+        if (!p) continue;
+        x0 = Math.min(x0, p.x);
+        y0 = Math.min(y0, p.y);
+        x1 = Math.max(x1, p.x);
+        y1 = Math.max(y1, p.y);
+      }
+    return x0 === Infinity ? null : { x: x0 - 46, y: y0 - 40, w: x1 - x0 + 92, h: y1 - y0 + 70 };
+  }, []);
+
   const playStep = useCallback(
     async (i: number) => {
       const step = steps.current[i];
@@ -246,6 +272,10 @@ export default function LiveDemoPage() {
       m.pointAt(null);
       s?.setFlare(null);
       setActive(null);
+      // moving on mid-drag must not leave the plan half off the screen, or an exercise unticked
+      if (step.kind !== 'plan') dockPanel();
+      const before = steps.current[i - 1];
+      if (before?.kind === 'exercise') setDoneCards((d) => (d.includes(before.index) ? d : [...d, before.index]));
 
       if (step.kind === 'intro') {
         s?.setView('angle');
@@ -255,7 +285,7 @@ export default function LiveDemoPage() {
         const f = step.focus;
         s?.setView(f.view, f.side);
         s?.play([f.t0, f.t1], 0.5);
-        m.pointAt(() => sim.current?.project(f.part, f.side) ?? null);
+        m.pointAt(() => sim.current?.project(f.part, f.side) ?? null, { avoid: bodyBox });
         const spoken = say(step.say);
         // the sore spot lights up once her hand is on it; a moment worth freezing is frozen after one slow pass
         await sleep(650);
@@ -283,14 +313,13 @@ export default function LiveDemoPage() {
           const grip = box.y + box.h - 12 - NEXT_BAR - 160;
           const spoken = say(step.say);
           await m.tow({ x: box.x + box.w - 30, y: grip }, { x: Math.max(box.x + 130, dock - 14), y: grip }, (hand) => {
+            if (!live()) return;
             // (Tailwind's translate-x-* sets the `translate` property, so follow her hand with the same one)
             panel.style.transition = 'none';
             panel.style.translate = `${Math.max(0, hand.x + 10 - dock)}px 0`;
           });
           if (!live()) return;
-          panel.style.transition = '';
-          panel.style.translate = '';
-          setPanelIn(true);
+          dockPanel();
           await spoken;
         } else await say(step.say);
       } else if (step.kind === 'exercise') {
@@ -308,7 +337,7 @@ export default function LiveDemoPage() {
       }
       if (live()) m.setIdle(true);
     },
-    [say, go],
+    [say, go, dockPanel, bodyBox],
   );
 
   /** play step i, or wait for it (she thinks) when the server has not sent it yet */
@@ -531,7 +560,7 @@ export default function LiveDemoPage() {
           <SimStage ref={sim} mode={review && recording ? 'replay' : 'live'} feed={cams.feed} recording={recording} prosthetic={prosthetic} level={level} className="absolute inset-0" />
 
           {point && stage === 'debrief' && (
-            <div key={at} className="pointer-events-none absolute top-4 left-4 flex max-w-[60%] animate-rise-in items-center gap-3 rounded-2xl bg-white/10 px-4 py-2.5 text-white backdrop-blur-md [animation-duration:400ms]">
+            <div key={at} className="pointer-events-none absolute top-4 left-4 flex max-w-[calc(100%-2rem)] animate-rise-in items-center gap-3 overflow-hidden rounded-2xl whitespace-nowrap bg-white/10 px-4 py-2.5 text-white backdrop-blur-md [animation-duration:400ms]">
               <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${point.tone === 'positive' ? 'bg-emerald-400' : point.focus.flare === 2 ? 'bg-red-500' : 'bg-orange-400'}`} />
               <span className="text-sm font-semibold">{point.title}</span>
               {point.stat && (
@@ -551,11 +580,11 @@ export default function LiveDemoPage() {
                 ))}
               </ol>
               {stage === 'debrief' ? (
-                <button onClick={next} className="rounded-full bg-white px-6 py-2.5 text-base font-semibold text-ink shadow-lg transition hover:bg-frost focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95">
+                <button onClick={next} className="rounded-full bg-white px-6 py-2.5 text-base font-semibold whitespace-nowrap text-ink shadow-lg transition hover:bg-frost focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95">
                   Next <span className="ml-1 text-xs font-normal text-ink-soft">Space</span>
                 </button>
               ) : (
-                <button onClick={() => void again()} className="rounded-full bg-white px-6 py-2.5 text-base font-semibold text-ink shadow-lg transition hover:bg-frost focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95">
+                <button onClick={() => void again()} className="rounded-full bg-white px-6 py-2.5 text-base font-semibold whitespace-nowrap text-ink shadow-lg transition hover:bg-frost focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95">
                   Walk again
                 </button>
               )}
@@ -589,7 +618,7 @@ export default function LiveDemoPage() {
         </div>
       )}
 
-      <Melissa ref={melissa} zone={zone} onTap={onTap} hint={stage === 'idle' ? 'Tap Melissa to say hello' : null} />
+      {home.w > 0 && <Melissa ref={melissa} zone={zone} onTap={onTap} hint={stage === 'idle' ? 'Tap Melissa to say hello' : null} />}
 
       <div className="absolute top-3 left-3 z-40 flex items-center gap-2 md:top-5 md:left-5">
         <BackButton />
@@ -621,14 +650,14 @@ function CameraOverlay({ stage, count, elapsed, checking, onStop }: { stage: Sta
     <div className="pointer-events-none absolute inset-0">
       {stage === 'countdown' && (
         <div className="absolute inset-0 grid place-items-center">
-          <span key={count} className="animate-rise-in text-[9rem] leading-none font-bold text-white drop-shadow-[0_4px_24px_rgba(0,0,0,0.6)] [animation-duration:300ms]">
+          <span key={count} className="grid size-52 animate-rise-in place-items-center rounded-full bg-black/55 text-[8.5rem] leading-none font-bold text-white backdrop-blur-sm [animation-duration:300ms]">
             {count}
           </span>
         </div>
       )}
       {stage === 'walk' && (
         <>
-          <div className="absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/65 px-3.5 py-1.5 font-mono text-sm text-white backdrop-blur">
+          <div className="absolute top-3 right-20 flex items-center gap-2 rounded-full bg-black/65 px-3.5 py-1.5 font-mono text-sm text-white backdrop-blur">
             <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" />
             {clock(elapsed)} / {clock(CAPTURE_SECONDS)}
           </div>

@@ -111,8 +111,11 @@ export interface MelissaHandle {
   setZone(zone: PageRect, opts?: { hop?: boolean }): Promise<void>;
   /** pogo over to a spot in her zone */
   goTo(x: number, y?: number): Promise<void>;
-  /** keep pointing a hand (and her eyes) at a moving spot, standing beside it; null to stop */
-  pointAt(target: (() => PagePoint | null) | null): void;
+  /**
+   * Keep pointing a hand (and her eyes) at a moving spot, standing beside it; null to stop.
+   * `avoid` is the thing the spot is on (e.g. the whole replayed body): she stands clear of it.
+   */
+  pointAt(target: (() => PagePoint | null) | null, opts?: { avoid?: () => PageRect | null }): void;
   /** act something out on the spot; resolves when done (`ms` overrides its usual length) */
   perform(move: MelissaMove, ms?: number): Promise<void>;
   /**
