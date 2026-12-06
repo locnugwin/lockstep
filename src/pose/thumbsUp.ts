@@ -39,8 +39,12 @@ const MIN_LIFT = 0.5
 /** the wrist no lower than this far down the torso from the shoulder (chest height or above) */
 const MAX_DROP = 0.45
 
-/** The higher of the person's raised hands (forearm pointing up, hand at chest height or above), in video pixels. */
-export function raisedHand(img: Lm[], W: number, H: number): RaisedHand | null {
+/**
+ * A raised hand (forearm pointing up, hand at chest height or above), in video pixels: the
+ * higher one, or `prefer` while it stays up. With both hands up (two thumbs up) the higher one
+ * can change from frame to frame; sticking to one keeps the close-up still.
+ */
+export function raisedHand(img: Lm[], W: number, H: number, prefer?: Side | null): RaisedHand | null {
   let best: (RaisedHand & { lift: number }) | null = null
   for (const side of ['left', 'right'] as const) {
     const e = img[ARM[side].elbow]
@@ -62,7 +66,7 @@ export function raisedHand(img: Lm[], W: number, H: number): RaisedHand | null {
     const cx = w.x * W + 0.45 * dx
     const cy = w.y * H + 0.45 * dy
     const size = Math.min(Math.max(1.6 * Math.max(forearm, 0.42 * torso), 0.1 * H), H)
-    const hand = { side, x: cx - size / 2, y: cy - size / 2, size, lift }
+    const hand = { side, x: cx - size / 2, y: cy - size / 2, size, lift: side === prefer ? Infinity : lift }
     if (!best || hand.lift > best.lift) best = hand
   }
   return best && { side: best.side, x: best.x, y: best.y, size: best.size }
@@ -396,7 +400,7 @@ export function useThumbsUp(
       const video = videoRef.current
       const frame = pose.current
       const now = performance.now()
-      const hand = video && frame && video.videoWidth ? raisedHand(frame.img, video.videoWidth, video.videoHeight) : null
+      const hand = video && frame && video.videoWidth ? raisedHand(frame.img, video.videoWidth, video.videoHeight, s.hand) : null
       let local: LocalGesture | null = null
       if (video && hand) {
         cropHand(video, hand, CROP_PX, canvas)
