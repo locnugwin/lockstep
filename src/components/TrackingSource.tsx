@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Recording } from '@/pose/landmarks'
 import { loadSession } from '@/pose/debugSession'
 import { nativeRecording, type NativeTrack } from '@/pose/nativeSession'
+import { loadLegIdentity } from '@/pose/legIdentity'
 
 /** the native tracker's status endpoint (tools/native-track/server.py, `npm run native`) */
 const NATIVE_STATUS = 'http://localhost:5200/status'
@@ -70,7 +71,7 @@ export default function TrackingSource({ session, onRecording }: { session: stri
               fetch(`/__debug/file?session=${session}&file=${f}`).then((r) => r.json()),
             ),
           )
-          rec = nativeRecording(S, N as NativeTrack) ?? undefined
+          rec = nativeRecording(S, N as NativeTrack, await loadLegIdentity(session)) ?? undefined
         }
         if (!rec) throw new Error('not enough tracked frames')
         c[s] = rec

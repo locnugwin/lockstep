@@ -144,6 +144,7 @@ function hardwareTitle(say: string, level: AmputationLevel): { title: string; pa
 const TOPIC: Partial<Record<AnchorKind, RegExp>> = {
   'knee-bend': /knee/i,
   'give-way': /knee/i,
+  'swing-out': /swing|swung|side|wide|out\b/i,
   stumble: /stumbl|trip|tipp|pitch|caught|balance/i,
   trunk: /upper body|trunk|chest|torso|posture|sway|lean|shoulder|cent(re|er) of mass/i,
   'uneven-step': /step|stride/i,
@@ -222,6 +223,7 @@ export function deltaFits(say: string, delta: string): boolean {
 export type AnchorKind =
   | 'knee-bend'
   | 'give-way'
+  | 'swing-out'
   | 'stumble'
   | 'trunk'
   | 'uneven-step'
@@ -383,13 +385,13 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
 
   // ---- a knee giving way; a stumble in the same second or so is the same scare, told once
   const told = new Set<(typeof stumbles)[number]>();
-  for (const w of [...giveWays].sort((a, b) => b.extraDeg - a.extraDeg).slice(0, 2)) {
+  for (const [rank, w] of [...giveWays].sort((a, b) => b.extraDeg - a.extraDeg).slice(0, 2).entries()) {
     const deg = r0(w.extraDeg);
     const lurch = stumbles.find((s) => !told.has(s) && Math.abs(s.t - w.t) < 1.5) ?? null;
     if (lurch) told.add(lurch);
     drafts.push({
       kind: 'give-way',
-      what: `the ${w.side} knee gave way: it bent ${deg}° more than it normally does while they stood on it${lurch ? `, and the upper body tipped forward${lurch.trunkDeg !== null ? ` ${r0(lurch.trunkDeg)}°` : ''} (a stumble, caught)` : ''}`,
+      what: `the ${w.side} knee buckled: it bent ${deg}° more than it normally does while they stood on it${lurch ? `, and the upper body tipped forward${lurch.trunkDeg !== null ? ` ${r0(lurch.trunkDeg)}°` : ''} (a stumble, caught)` : ''}`,
       part: 'knee',
       side: w.side,
       t: w.t,
@@ -398,14 +400,15 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
       view: 'side',
       use: 'bad',
       severity: 2,
-      must: true,
+      // the worst one is always talked about (two buckles would leave no room for anything else)
+      must: rank === 0,
       // only a mechanical knee giving way is the device's doing
       hardware: w.side === P && limb?.level === 'transfemoral',
       pause: true,
       metrics: lurch ? ['stanceKneeGiveWay', 'nearFallEvents', 'swayIndex'] : ['stanceKneeGiveWay', 'nearFallEvents'],
       copy: {
         negative: {
-          title: 'Knee gave way',
+          title: 'Knee buckled',
           say: lurch
             ? `${cap(secondsIn(w.t))}, your ${w.side} knee gave a little and you tipped forward. You caught yourself well, and that knee is the main thing I'd like us to work on.`
             : `${cap(secondsIn(w.t))}, your ${w.side} knee gave a little as you stood on it. You caught it well, and it's the main thing I'd like us to work on.`,
@@ -413,6 +416,40 @@ export function pickAnchors({ gait: g, session, events = [] }: AnchorInput): Anc
         },
       },
     });
+  }
+
+  // ---- a leg swinging out to the side (a swing-out, circumduction), from the analysis plus what the live watch caught
+  const swingOuts: { t: number; side: Side; cm: number }[] = g.swingOuts.map((o) => ({ ...o }));
+  for (const e of events)
+    if (e.kind === 'swing-out' && e.t >= 0 && e.t <= D && !swingOuts.some((o) => o.side === e.side && Math.abs(o.t - e.t) < 0.8)) swingOuts.push({ t: e.t, side: e.side, cm: e.cm });
+  {
+    const worst = [...swingOuts].sort((a, b) => b.cm - a.cm)[0];
+    if (worst) {
+      const cm = r0(worst.cm);
+      const times = swingOuts.filter((o) => o.side === worst.side).length;
+      drafts.push({
+        kind: 'swing-out',
+        what: `the ${worst.side} leg swung out to the side as it came through (circumduction): its foot's path bulged ${cm} cm sideways instead of going straight ahead${times > 1 ? `; that leg did it ${times} times in the walk` : ''}`,
+        part: 'foot',
+        side: worst.side,
+        t: worst.t,
+        before: 0.7,
+        after: 0.7,
+        view: 'front',
+        use: 'bad',
+        severity: cm >= 15 ? 2 : 1,
+        must: true,
+        pause: true,
+        metrics: ['circumductionRatio'],
+        copy: {
+          negative: {
+            title: 'Leg swung out',
+            say: `${cap(secondsIn(worst.t))}, your ${worst.side} leg swung out to the side as it came through, about ${words(cm)} centimeters wide${times > 1 ? `, and it did that ${times === 2 ? 'twice' : `${words(times)} times`}` : ''}. Swinging wide costs energy and pulls your balance to the side.`,
+            stat: { label: 'Swing out', value: `${cm} cm`, delta: times > 1 ? `${times} times` : null },
+          },
+        },
+      });
+    }
   }
 
   // ---- stumbles on their own: a sudden pitch of the trunk, or a fall the live watch saw
@@ -865,7 +902,7 @@ OUTPUT FORMAT: JSON Lines only. One compact JSON object per line. No blank lines
 - never praise steadiness, balance or control in the same breath as a negative.
 - hardware: about the prosthesis, never about the person. Three short sentences: what you noticed in the device while they were walking (one of the observations under DEVICE, in those words or close to them); "That's the hardware, not you."; and that you'll ask their prosthetist to look at it next week. Say what you saw, never what is wrong with the device ("the alignment is off" is a diagnosis: don't). Add "part": "socket" or "knee" (where to point on the prosthetic side). Hang it on an anchor marked hw (those suit the hardware point whatever their use says).
 - delta (positives only; null otherwise): the anchor's "shown" number is put on screen next to you, and delta is a few words comparing it with last week, written with digits like "+4 vs last week" or "15% steadier than last week" (you may invent a believable one). It must match your words exactly: say "four steps a minute faster than last week" and delta is "+4 vs last week". If you make no comparison with last week, or call something usual, typical or the same, delta is null. Never repeat the shown number itself in delta.
-- pause: true to freeze the replay on the anchor's key moment (a stumble, a knee giving way, a heel strike, the hardware moment), otherwise false.
+- pause: true to freeze the replay on the anchor's key moment (a stumble, a knee buckling, a heel strike, the hardware moment), otherwise false.
 
 2) One plan line: 2 or 3 exercises from PLAN that answer the negatives you just showed (exercises never fix the hardware).
 {"kind":"plan","say":"Here's what I'd like us to work on this week.","title":"This week's plan","cards":[{"id":"single-leg-balance","why":"for that knee wobble","change":"one more set than last week","sets":4},{"id":"even-steps","why":"to even out your steps","change":null}]}
@@ -931,7 +968,7 @@ export function buildDebriefPrompt({ firstName, session, anchors, plan, lastWeek
       : []),
     `POINTS: ${pointOrder(limb).join(', ')}.`,
     ...(anchors.some((a) => a.must)
-      ? [`NOTE: this walk had a stumble or a knee giving way (${anchors.filter((a) => a.must).map((a) => a.id).join(', ')}). Never call the whole walk steady, smooth or flawless. Only a "whole walk" anchor is about the walk in general, and its praise begins "For the rest of the walk"; every other positive is about its own moment. Speak of the stumble calmly, in plain words.`]
+      ? [`NOTE: this walk had a stumble or a knee buckling (${anchors.filter((a) => a.must).map((a) => a.id).join(', ')}). Never call the whole walk steady, smooth or flawless. Only a "whole walk" anchor is about the walk in general, and its praise begins "For the rest of the walk"; every other positive is about its own moment. Speak of the stumble calmly, in plain words.`]
       : []),
     `WALK: ${r0(session.duration)} s, ${session.steps} steps, ${session.turns} turns.`,
     `NUMBERS: ${numbers.join('; ') || 'none measured'}.`,
@@ -1056,6 +1093,7 @@ const MOVE_SAYS: Record<ExerciseMove, string> = {
 /** a few words on why an exercise is on the plan, from the thing it answers */
 const WHY_BY_KIND: Partial<Record<AnchorKind, string>> = {
   'give-way': 'for that knee wobble',
+  'swing-out': 'to swing that leg straight through',
   stumble: 'to steady you after that stumble',
   'uneven-step': 'to even out your steps',
   trunk: 'for a steadier upper body',
@@ -1075,6 +1113,38 @@ const GENERIC_CARDS: PlanCard[] = [
   { id: null, name: 'Marching on the spot', category: 'gait', howTo: 'Next to a counter. Lift each knee in a steady rhythm.', sets: 2, reps: null, holdSeconds: null, minutes: 1, daysPerWeek: 5, why: 'to keep your rhythm even', change: null, demo: 'march' },
 ];
 
+// ---------------------------------------------------------------- how to step instead
+
+/**
+ * What to do differently, said while the same step done right plays beside theirs: the cues a
+ * prosthetic gait therapist would give for that fault, for that leg and that level of limb loss.
+ */
+export function correctionFor(a: Anchor, limb: Limb | null): { title: string; say: string } {
+  const prosthetic = !!limb && a.side === limb.side;
+  if (a.kind === 'swing-out') {
+    return {
+      title: 'Swing it straight through',
+      say: prosthetic
+        ? `On the right is that same step swinging straight through. Before the leg leaves the floor, roll right over your ${a.side} toes and push off, then think "knee forward", like you're stepping over a small cord. Your foot clears the floor by bending, not by swinging round. And if it still feels like the foot will catch, it's worth asking your prosthetist to check the length.`
+        : `On the right is that same step swinging straight through. As your ${a.side} foot leaves the floor, lift from the hip and bend the knee, think "knee forward", so the foot clears by bending, not by swinging round. A slightly shorter step makes that easier.`,
+    };
+  }
+  if (prosthetic && limb?.level === 'transfemoral')
+    return {
+      title: 'Land on a straight knee',
+      say: `On the right is that step with the knee held straight. Land on your heel with the knee fully straight, and press your hip back into the socket as your weight comes over it. That keeps the knee locked until your weight is over your foot. A slightly shorter step on that side helps too.`,
+    };
+  if (prosthetic)
+    return {
+      title: 'Firm knee as you land',
+      say: `On the right is that same step with the knee held steady. As your heel lands, tighten your thigh and press the back of your leg gently into the socket, so the knee only softens a little. Let your weight come over the middle of the foot, not out onto the toes, and keep that step a touch shorter. A shorter step lands with a straighter knee.`,
+    };
+  return {
+    title: 'Catch it with your thigh',
+    say: `On the right is that step with the knee held steady. Land heel first with a soft but firm knee, and let your thigh do the catching as your weight comes over it. Keep your weight over the middle of your ${a.side} foot and your chest up over your hips, rather than leaning forward.`,
+  };
+}
+
 // ---------------------------------------------------------------- putting the debrief together
 
 export interface AssemblerInput {
@@ -1091,7 +1161,7 @@ type PlanStep = Extract<DebriefStep, { kind: 'plan' }>;
 
 /** fallback order for praise and for things to work on */
 const POSITIVE_ORDER: AnchorKind[] = ['steady', 'heel-strike', 'stance', 'cadence', 'turn', 'trunk', 'knee-bend', 'uneven-step', 'start', 'finish', 'calm'];
-const NEGATIVE_ORDER: AnchorKind[] = ['give-way', 'stumble', 'uneven-step', 'trunk', 'knee-bend', 'quick-off', 'loading'];
+const NEGATIVE_ORDER: AnchorKind[] = ['give-way', 'swing-out', 'stumble', 'uneven-step', 'trunk', 'knee-bend', 'quick-off', 'loading'];
 const HARDWARE_ORDER: AnchorKind[] = ['loading', 'give-way', 'quick-off', 'stance', 'knee-bend'];
 
 /**
@@ -1216,6 +1286,8 @@ export class DebriefAssembler {
 
   private place(step: PointStep, a: Anchor): PointStep {
     this.used.add(a.id);
+    // a buckle or a swing-out: then how that step should go, with it shown done right beside theirs
+    if (step.tone !== 'positive' && (a.kind === 'give-way' || a.kind === 'swing-out')) step = { ...step, correction: correctionFor(a, this.limb) };
     if (step.tone === 'hardware') this.hardwareSaid = true;
     if (step.tone === 'negative') this.negatives.push(a);
     this.slot++;
@@ -1248,7 +1320,8 @@ export class DebriefAssembler {
   /** a safety event comes first; otherwise the device note is the gentlest honest negative for a prosthesis user */
   private templateNegative(): PointStep {
     const event = this.eventOwed();
-    if (this.limb && !this.hardwareSaid && (!event || this.slot === 3)) return this.templateHardware();
+    // (a buckle or swing-out still owed is talked about before the device note)
+    if (this.limb && !this.hardwareSaid && !event) return this.templateHardware();
     this.fromTemplate++;
     const a = event ?? this.byOrder(NEGATIVE_ORDER, (x) => !!x.copy.negative && x.use !== 'good') ?? this.byOrder(NEGATIVE_ORDER, (x) => !!x.copy.negative) ?? this.anchors[0];
     const copy = a.copy.negative ?? { title: 'One to watch', say: 'This is the moment I would like us to keep an eye on. Nothing to worry about, just something to work on.', stat: null };
@@ -1304,7 +1377,7 @@ export class DebriefAssembler {
       if (target % 2 === 0) target++;
       if (target > 3) return [];
       // the last negative has to be the device note when it is still owed
-      if (target === 3 && P && !this.hardwareSaid && tone !== 'hardware') return [];
+      if (target === 3 && P && !this.hardwareSaid && tone !== 'hardware' && !this.eventOwed()) return [];
     }
     const out = this.fillTo(target);
     if (this.slot !== target || this.used.has(a.id) || (tone === 'hardware' && this.hardwareSaid)) return out;

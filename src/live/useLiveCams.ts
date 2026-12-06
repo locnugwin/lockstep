@@ -4,6 +4,9 @@ import { makeDemoRecording } from '@/pose/demoGait';
 import { drawPose } from '@/pose/drawPose';
 import type { Point, Side } from '@/pose/landmarks';
 import type { Limb } from '@/pose/limb';
+import type { Buckle, SwingOut } from '@/coach/buckles';
+
+type FormEvents = { buckles: Buckle[]; swingOuts: SwingOut[] };
 import { LivePoseFeed, type LiveView } from '@/pose/liveLift';
 import { LiveSmoother } from '@/pose/oneEuro';
 import { RtmPose, liftToWorld } from '@/pose/rtmpose';
@@ -267,6 +270,8 @@ const PRIMARY_HOLD_S = 1.5;
 const PRIMARY_MARGIN = 0.12;
 /** camera 2 must have (or have lost) the walker this long (s) before the cameras' live-3D roles change */
 const ROLE_HOLD_S = 0.4;
+/** a mid-capture buckle check not answered by then is given up (the next one can start) */
+const BUCKLE_CHECK_TIMEOUT_MS = 4000;
 /** building on the page (no worker): wait this long after the capture ends first (see finishCapture) */
 const BUILD_AFTER_MS = 150;
 /** a worker that hasn't answered in this long is given up on, and the page builds the recording itself */
@@ -440,6 +445,8 @@ export class LiveCamEngine {
   private workerBroken = false;
   private builds = new Map<number, (r: { result: CaptureResult; ms: number } | null) => void>();
   private buildId = 0;
+  /** the buckle check in flight (at most one), resolved by the worker's answer */
+  private bucklesPending: { id: number; resolve: (b: FormEvents | null) => void } | null = null;
 
   constructor(search = typeof location === 'undefined' ? '' : location.search) {
     const q = new URLSearchParams(search);
@@ -1013,6 +1020,39 @@ export class LiveCamEngine {
     return () => void this.listeners.delete(fn);
   };
 
+  checkForm = (t = now()): Promise<FormEvents | null> => {
+    const cap = this.cap;
+    if (!cap.on || this.bucklesPending) return Promise.resolve(null);
+    this.startWorker();
+    if (!this.worker) return Promise.resolve(null);
+    const id = ++this.buildId;
+    return new Promise<FormEvents | null>((resolve) => {
+      // a check that never comes back doesn't block the next one for long
+      const timer = setTimeout(() => {
+        if (this.bucklesPending?.id !== id) return;
+        this.bucklesPending = null;
+        resolve(null);
+      }, BUCKLE_CHECK_TIMEOUT_MS);
+      this.bucklesPending = {
+        id,
+        resolve: (b) => {
+          clearTimeout(timer);
+          resolve(b);
+        },
+      };
+      try {
+        // the frames so far, packed (copies: the capture keeps its own)
+        const packed: [ReturnType<typeof packFrames>, ReturnType<typeof packFrames>] = [packFrames(cap.frames[0]), packFrames(cap.frames[1])];
+        const aspect: [number, number] = [this.slots[0].aspect, this.slots[1].aspect];
+        this.post({ type: 'buckles', id, frames: packed, aspect, duration: t - cap.t0, limb: this.limb }, packed.flatMap((p) => [p.t.buffer, p.data.buffer]));
+      } catch {
+        clearTimeout(timer);
+        this.bucklesPending = null;
+        resolve(null);
+      }
+    });
+  };
+
   finishCapture = async (t = now()): Promise<CaptureResult> => {
     const cap = this.cap;
     if (!cap.on) return { recording: null, source: 'single', problem: NOTHING_KEPT };
@@ -1055,6 +1095,13 @@ export class LiveCamEngine {
         const t0 = performance.now();
         const msg = e.data;
         if (msg.type === 'ready') return;
+        if (msg.type === 'buckles') {
+          if (this.bucklesPending?.id === msg.id) {
+            this.bucklesPending.resolve({ buckles: msg.buckles, swingOuts: msg.swingOuts });
+            this.bucklesPending = null;
+          }
+          return;
+        }
         if (msg.type === 'failed') console.warn('Building the recording in the worker failed, building on the page:', msg.error);
         const built = msg.type === 'built' ? { result: { source: msg.source, problem: msg.problem, recording: msg.recording && unpackRecording(msg.recording) }, ms: msg.ms } : null;
         if (import.meta.env.DEV) (globalThis as { __liveCaptureReceiveMs?: number }).__liveCaptureReceiveMs = performance.now() - t0;
@@ -1146,6 +1193,7 @@ export function useLiveCams(opts: { limb?: Limb } = {}): LiveCams {
       startCapture: () => engine.startCapture(),
       captureElapsed: () => engine.captureElapsed(),
       onCaptureFrame: engine.onCaptureFrame,
+      checkForm: () => engine.checkForm(),
       finishCapture: () => engine.finishCapture(),
       cancelCapture: engine.cancelCapture,
     }),

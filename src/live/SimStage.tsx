@@ -2,7 +2,9 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useState, typ
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { BodyRig, loadBodyMesh, type BodyMesh, type BodyPalette, type ProstheticLevel } from '@/components/bodyRig';
-import { gaitMetrics } from '@/pose/gaitMetrics';
+import { findFormEvents } from '@/coach/buckles';
+import { correctedRecording } from '@/pose/formCorrection';
+import { gaitMetrics, type GaitResult } from '@/pose/gaitMetrics';
 import { LEG, LM, type Recording, type Side } from '@/pose/landmarks';
 import { LiveLift, type LivePoseFeed } from '@/pose/liveLift';
 import { toSceneFrames, type SceneFrame } from '@/pose/sceneFrames';
@@ -100,6 +102,10 @@ const TAN_H_MAX = Math.tan(42 * D2R);
 /** what the camera looks at, and half of what must fit top to bottom (m) */
 const LOOK_Y = 0.56;
 const BODY_HALF_H = 0.66;
+/** the corrected body stands this far (m) to the right of the walker on screen */
+const COMPARE_GAP = 0.85;
+/** and is drawn in this one colour (Nord aurora purple: apart from the frost and green legs and the flare's orange) */
+const COMPARE_TINT = '#b48ead';
 /**
  * Camera framings, relative to the way the walker faces when setView is called (azimuth toward
  * their right). The camera then stays where it was put: the walker turns in front of it.
@@ -150,6 +156,29 @@ interface Walk {
   headings: { until: number; angle: number; }[];
   /** -1 when the skeleton came out mirrored (its left leg is on the right of the way it walks) */
   leftSign: 1 | -1;
+  /** what it was made from, for the corrected walk */
+  rec: Recording;
+  gait: GaitResult;
+  prosthetic: Side | null;
+  /**
+   * the same walk with each knee buckle and swing-out done right (src/pose/formCorrection.ts),
+   * built when first needed (null: built, nothing to correct; undefined: not built yet)
+   */
+  fixed?: SceneFrame[] | null;
+}
+
+/** the corrected walk: undefined → built now */
+function fixedFrames(w: Walk): SceneFrame[] | null {
+  if (w.fixed !== undefined) return w.fixed;
+  try {
+    const { deviations } = findFormEvents(w.rec);
+    const aboveKnee = w.rec.limb?.level === 'transfemoral' ? (w.rec.limb.side ?? w.prosthetic) : null;
+    w.fixed = deviations.length ? toSceneFrames(correctedRecording(w.rec, deviations, { aboveKnee }), true, { prosthetic: w.prosthetic, gait: w.gait }) : null;
+  } catch (e) {
+    console.warn('Building the corrected walk failed:', e);
+    w.fixed = null;
+  }
+  return w.fixed;
 }
 
 function headingAt(w: Walk, t: number) {
@@ -184,7 +213,7 @@ function prepareWalk(rec: Recording, prosthetic: Side | null): Walk | null {
     }
     headings.push({ until: Infinity, angle: Math.atan2(z, x) });
   }
-  const walk: Walk = { frames, duration, range, strikes: [], headings, leftSign: 1 };
+  const walk: Walk = { frames, duration, range, strikes: [], headings, leftSign: 1, rec, gait, prosthetic };
   let vote = 0;
   for (const f of frames) {
     const a = headingAt(walk, f.t);
@@ -506,6 +535,13 @@ class Sim {
   private readonly trails: THREE.Line[];
   private showTrails = true;
   private rig: BodyRig | null = null;
+  /** the corrected walk beside the walker's own, when asked for (setCompare) */
+  private compareRig: BodyRig | null = null;
+  private compare = false;
+  /** how far the pair is shifted from the walker's own place, eased (camera centres between them) */
+  private readonly compareShift = new THREE.Vector3();
+  private readonly compareGoal = new THREE.Vector3();
+  private readonly comparePts = Array.from({ length: 33 }, vec);
   private flare: SimFlare | null = null;
   private controls: ElasticControls | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
@@ -599,6 +635,7 @@ class Sim {
         this.invalidate();
       },
       setView: (view, side) => this.setView(view, side ?? null, true),
+      setCompare: (on) => this.setCompare(on),
       project: (part, side) => this.project(part, side),
       time: () => this.clock.t,
       playing: () => this.mode === 'replay' && this.clock.playing,
@@ -647,6 +684,14 @@ class Sim {
     this.rig.reducedMotion = this.reducedMotion;
     this.rig.setVisible(false);
     this.root.add(this.rig.group);
+    if (this.compareRig) {
+      this.root.remove(this.compareRig.group);
+      this.compareRig.dispose();
+    }
+    this.compareRig = new BodyRig(mesh, 'laser', { ghost: false, opacity: 0.9, prosthetic, level, palette: LOOK.body, tint: COMPARE_TINT });
+    this.compareRig.reducedMotion = this.reducedMotion;
+    this.compareRig.setVisible(false);
+    this.root.add(this.compareRig.group);
     this.applyFlare();
     // draw the new body in the pose the old one had
     this.drawnT = NaN;
@@ -669,10 +714,15 @@ class Sim {
     this.walk = walk;
     this.cut = true;
     this.drawnT = NaN;
+    this.compare = false;
     // a new recording: play the walk itself, round and round
     if (walk) {
       this.clock.playing = false;
       this.clock.loop(walk.range[0], walk.range[1], 1);
+      // the corrected walk is built a moment later, off the busy start of the replay
+      setTimeout(() => {
+        if (this.walk === walk) fixedFrames(walk);
+      }, 2500);
     }
     this.invalidate();
   }
@@ -681,6 +731,9 @@ class Sim {
     if (mode === this.mode) return;
     this.mode = mode;
     this.cut = true;
+    this.compare = false;
+    this.compareShift.set(0, 0, 0);
+    this.compareRig?.setVisible(false);
     this.drawnT = NaN;
     this.feedVersion = -1;
     if (mode === 'live') this.lift.reset();
@@ -720,6 +773,7 @@ class Sim {
 
   dispose() {
     this.rig?.dispose();
+    this.compareRig?.dispose();
     this.floor.dispose();
     this.backdrop.geometry.dispose();
     this.backdrop.material.dispose();
@@ -748,6 +802,15 @@ class Sim {
   private pause(at?: number) {
     this.clock.playing = false;
     if (at !== undefined && this.walk) this.clock.seek(Math.min(this.walk.duration, Math.max(0, at)));
+    this.invalidate();
+  }
+
+  /** the corrected walk beside the walker's own (when there is anything to correct) */
+  private setCompare(on: boolean) {
+    const w = this.walk;
+    this.compare = on && !!w && !!fixedFrames(w);
+    // the framing widens to take both bodies
+    this.frameBody(true);
     this.invalidate();
   }
 
@@ -794,7 +857,8 @@ class Sim {
     cam.aspect = aspect;
     cam.updateProjectionMatrix();
     this.backdrop.material.uniforms.uAspect.value = aspect;
-    this.fit = 1.04 * Math.max(BODY_HALF_H / tanV, VIEWS[this.view].halfWidth / (tanV * aspect));
+    const halfWidth = VIEWS[this.view].halfWidth + (this.compare ? COMPARE_GAP / 2 + 0.1 : 0);
+    this.fit = 1.04 * Math.max(BODY_HALF_H / tanV, halfWidth / (tanV * aspect));
     this.controls?.setFrame(this.height, this.fit, keepDistance);
   }
 
@@ -879,7 +943,7 @@ class Sim {
     const c = this.controls;
     let distance = this.fit;
     if (c) {
-      c.anchor.set(this.anchor.x, 0, this.anchor.y);
+      c.anchor.set(this.anchor.x + this.compareShift.x, 0, this.anchor.y + this.compareShift.z);
       if (c.update(dt)) more = true;
       distance = c.distance;
     }
@@ -938,7 +1002,40 @@ class Sim {
       this.prevT = this.drawnT = c.t;
       rig.update(this.ease(p, dt));
     }
-    return c.playing || this.blend > 0;
+    return this.stepCompare(w, dt) || c.playing || this.blend > 0;
+  }
+
+  /** the corrected body: in step with the walker, COMPARE_GAP to their right on screen; true while it moves */
+  private stepCompare(w: Walk, dt: number): boolean {
+    const rig = this.compareRig;
+    const fixed = this.compare ? (w.fixed ?? null) : null;
+    // to the right of the walker as the camera sees them now (the user may orbit)
+    this.compareGoal.set(0, 0, 0);
+    if (fixed && this.camera) {
+      this.compareGoal.setFromMatrixColumn(this.camera.matrixWorld, 0).setY(0);
+      if (this.compareGoal.lengthSq() > 1e-6) this.compareGoal.normalize().multiplyScalar(COMPARE_GAP / 2);
+    }
+    const k = 1 - Math.exp(-dt / 0.25);
+    this.compareShift.lerp(this.compareGoal, dt > 0 ? k : 1);
+    const moving = this.compareShift.distanceToSquared(this.compareGoal) > 1e-6;
+    if (!rig) return moving;
+    if (!fixed) {
+      rig.setVisible(false);
+      return moving;
+    }
+    rig.setVisible(true);
+    // the walker's own place as drawn (the eased pose), so the pair stays side by side through a cut
+    const p = this.comparePts;
+    sample(fixed, this.clock.t, p);
+    const own = this.pts;
+    const dx = (this.shown[LM.L_HIP].x + this.shown[LM.R_HIP].x - own[LM.L_HIP].x - own[LM.R_HIP].x) / 2 + this.compareShift.x * 2;
+    const dz = (this.shown[LM.L_HIP].z + this.shown[LM.R_HIP].z - own[LM.L_HIP].z - own[LM.R_HIP].z) / 2 + this.compareShift.z * 2;
+    for (const v of p) {
+      v.x += dx;
+      v.z += dz;
+    }
+    rig.update(p);
+    return moving;
   }
 
   /** the live pose when the tracker has a new one; the floor scrolls with the planted foot */

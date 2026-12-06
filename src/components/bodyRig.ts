@@ -115,6 +115,16 @@ function frameY(out: THREE.Matrix4, origin: THREE.Vector3, y: THREE.Vector3, xHi
   return out.makeBasis(bx, by, bz).setPosition(origin)
 }
 
+/** orthonormal frame at `origin`: x along `x`, y as close to `yHint` as allows */
+function frameX(out: THREE.Matrix4, origin: THREE.Vector3, x: THREE.Vector3, yHint: THREE.Vector3) {
+  bx.copy(x).normalize()
+  by.copy(yHint).addScaledVector(bx, -yHint.dot(bx))
+  if (by.lengthSq() < 1e-8) by.set(0, 1, 0)
+  by.normalize()
+  bz.crossVectors(bx, by)
+  return out.makeBasis(bx, by, bz).setPosition(origin)
+}
+
 /** orthonormal frame at `origin`: z along `z`, y as close to `yHint` as allows */
 function frameZ(out: THREE.Matrix4, origin: THREE.Vector3, z: THREE.Vector3, yHint: THREE.Vector3) {
   bz.copy(z).normalize()
@@ -133,9 +143,10 @@ const PELVIS_TILT = 0.3
 function boneFrames(j: Joints, out: THREE.Matrix4[]) {
   lat.subVectors(j.hip.right, j.hip.left)
   hipMid.addVectors(j.hip.left, j.hip.right).multiplyScalar(0.5)
-  // a pelvis barely tilts: mostly upright, following a little of the trunk's lean
+  // a pelvis barely leans forward or back: mostly upright, following a little of the trunk's
+  // lean; sideways it follows the hip line, so one hip dropping (a buckle) drops that side
   tmp.subVectors(j.shoulderMid, hipMid).normalize().multiplyScalar(PELVIS_TILT).add(UP)
-  frameY(out[0], hipMid, tmp, lat)
+  frameX(out[0], hipMid, lat, tmp)
   for (const s of SIDES) {
     frameY(out[boneOf(s, 0)], j.hip[s], tmp.subVectors(j.hip[s], j.knee[s]), lat)
     frameY(out[boneOf(s, 1)], j.knee[s], tmp.subVectors(j.knee[s], j.ankle[s]), lat)
@@ -634,10 +645,27 @@ export class BodyRig implements RigHandle {
   constructor(
     mesh: BodyMesh,
     style: BodyStyle,
-    opts: { ghost: boolean; opacity: number; prosthetic: Side | null; level: ProstheticLevel; highlight?: Side | null; palette?: Partial<BodyPalette> },
+    opts: {
+      ghost: boolean
+      opacity: number
+      prosthetic: Side | null
+      level: ProstheticLevel
+      highlight?: Side | null
+      palette?: Partial<BodyPalette>
+      /** draw the whole body in this one colour (e.g. a corrected "how it should look" body) */
+      tint?: string | null
+    },
   ) {
-    const { ghost, prosthetic, level, highlight = null } = opts
-    const palette: BodyPalette = { left: LASER.left, right: LASER.right, torso: TORSO_COLOR, hardware: HARDWARE_COLOR, strength: 1, ...opts.palette }
+    const { ghost, prosthetic, level, highlight = null, tint = null } = opts
+    const palette: BodyPalette = {
+      left: LASER.left,
+      right: LASER.right,
+      torso: TORSO_COLOR,
+      hardware: HARDWARE_COLOR,
+      strength: 1,
+      ...opts.palette,
+      ...(tint ? { left: tint, right: tint, torso: tint, hardware: tint } : {}),
+    }
     const opacity = opts.opacity * palette.strength
     this.prosthetic = prosthetic
     this.level = level
@@ -659,8 +687,8 @@ export class BodyRig implements RigHandle {
     const colors = new Float32Array(n * 3)
     const torso = new THREE.Color(palette.torso)
     const legC = {
-      left: new THREE.Color(highlight === 'left' ? HIGHLIGHT : palette.left),
-      right: new THREE.Color(highlight === 'right' ? HIGHLIGHT : palette.right),
+      left: new THREE.Color(!tint && highlight === 'left' ? HIGHLIGHT : palette.left),
+      right: new THREE.Color(!tint && highlight === 'right' ? HIGHLIGHT : palette.right),
     }
     const c = new THREE.Color()
     for (let i = 0; i < n; i++) {

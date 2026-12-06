@@ -1,6 +1,7 @@
 import type { Lm, RawFrame } from '../pose/cleanup';
 import type { Point, Recording } from '../pose/landmarks';
-import { GIVE_WAY_DEG, analyzeGait } from './gait';
+import type { Buckle, SwingOut } from './buckles';
+import { analyzeGait } from './gait';
 import { words } from './liveDebrief';
 
 /**
@@ -143,6 +144,12 @@ export const lines = {
   wrap: (name: string) => `And stop! Lovely work, ${name}. Let's look at it together.`,
   again: "Ready when you are. Give me a thumbs up and we'll go again.",
   giveWay: 'Whoa, careful! Are you okay? Take a second to get steady before you keep going.',
+  /** a leg swung out to the side: coaching, not worry (said in turn, a different one each time) */
+  swingOut: [
+    'I saw that leg swing out to the side. Try to bring it straight through.',
+    'That one swung wide. Keep the foot travelling straight ahead.',
+    'Swinging out again. Think knee forward, foot straight under you.',
+  ],
   stumble: 'Careful there! Steady yourself first. There is no rush.',
   lost: "I've lost sight of you. Step back into view when you can.",
   fall: "Are you okay? Stay where you are and take your time. I've stopped the recording.",
@@ -153,19 +160,13 @@ export const lines = {
 
 export type SafetyEvent =
   | { kind: 'give-way'; t: number; side: 'left' | 'right'; extraDeg: number }
+  | { kind: 'swing-out'; t: number; side: 'left' | 'right'; cm: number }
   | { kind: 'stumble'; t: number; trunkDeg: number }
   | { kind: 'fall'; t: number }
   | { kind: 'lost'; t: number };
 
 /** seconds of walking re-analysed each check (enough stances for each leg's usual knee curve) */
 const WINDOW_S = 12;
-/**
- * A knee giving way this much (beyond the leg's usual bend at that point of stance) gets a
- * worried word mid-walk; the debrief covers everything from GIVE_WAY_DEG up. Tuned on
- * synthetic walks with jitter (no false alarms up to 5 cm; a real 28° buckle reads ~20-23°
- * after smoothing, ~1-1.5 s later). Check it on a real capture.
- */
-export const LIVE_GIVE_WAY_DEG = GIVE_WAY_DEG + 3;
 const LOST_AFTER_S = 2.5;
 /** frames each side in the smoothing average */
 const SMOOTH = 2;
@@ -183,14 +184,12 @@ function torsoTiltDeg(img: Lm[]): number | null {
 
 /**
  * Feed it every tracked frame during the capture; `check()` (about once a second) returns
- * safety events not reported before. Only clear events count, so the coach doesn't cry wolf
- * mid-walk; the debrief goes over the smaller ones.
+ * safety events not reported before (falls, stumbles, losing the walker). Knee buckles and
+ * swing-outs need the walk so far built from both cameras, which is done off the page
+ * (useLiveCams checkForm): `buckleEvents()` / `swingOutEvents()` turn what that finds into
+ * events, each reported once.
  */
 export class SafetyWatch {
-  private giveWayDeg: number;
-  constructor(giveWayDeg = LIVE_GIVE_WAY_DEG) {
-    this.giveWayDeg = giveWayDeg;
-  }
   private frames: RawFrame[] = [];
   private reported = new Set<string>();
   private lastSeen = 0;
@@ -216,12 +215,34 @@ export class SafetyWatch {
     }
     const rec = this.window(now);
     if (rec) {
-      const g = analyzeGait(rec);
-      for (const w of g.giveWays) {
-        if (w.extraDeg >= this.giveWayDeg && this.once(`gw:${w.side}:${w.t.toFixed(1)}`, w.t)) out.push({ kind: 'give-way', t: w.t, side: w.side, extraDeg: w.extraDeg });
-      }
+      const g = analyzeGait(rec, { form: false });
       for (const s of g.stumbles) if (this.once(`st:${s.t.toFixed(1)}`, s.t)) out.push({ kind: 'stumble', t: s.t, trunkDeg: s.trunkDeg });
     }
+    return out;
+  }
+
+  /** knee buckles found in the walk so far -> events for the ones not reported before */
+  buckleEvents(buckles: Buckle[]): SafetyEvent[] {
+    const out: SafetyEvent[] = [];
+    for (const b of buckles)
+      if (this.once(`gw:${b.side}:${b.t.toFixed(1)}`, b.t)) out.push({ kind: 'give-way', t: b.t, side: b.side, extraDeg: b.extraDeg });
+    return out;
+  }
+
+  /** the swing-outs the last check found, waiting to be seen again */
+  private swingsSeen: SwingOut[] = [];
+
+  /**
+   * swing-outs found in the walk so far -> events for the ones not reported before. One counts
+   * once two checks in a row have found it: a single check on the walk so far (most of all
+   * early on, with few steps to judge against) sometimes sees one in a normal step.
+   */
+  swingOutEvents(swingOuts: SwingOut[]): SafetyEvent[] {
+    const out: SafetyEvent[] = [];
+    const before = this.swingsSeen;
+    this.swingsSeen = swingOuts;
+    for (const o of swingOuts.filter((x) => before.some((b) => b.side === x.side && Math.abs(b.t - x.t) < 0.4)))
+      if (this.once(`so${o.side[0]}:${o.t.toFixed(1)}`, o.t)) out.push({ kind: 'swing-out', t: o.t, side: o.side, cm: Math.round(o.cm) });
     return out;
   }
 

@@ -3,6 +3,7 @@ import type { Point, PoseFrame, Recording } from '@/pose/landmarks';
 import type { Limb } from '@/pose/limb';
 import { buildRecording } from '@/pose/recording';
 import { buildTwoCamRecording } from '@/pose/twoView';
+import type { Buckle, SwingOut } from '@/coach/buckles';
 import type { CaptureResult } from './types';
 
 /**
@@ -144,9 +145,12 @@ export function unpackRecording({ rest, frames, raw }: PackedRecording): Recordi
 export type ToCaptureWorker =
   /** sent as soon as a capture starts: answered with 'ready' once the worker's code is loaded */
   | { type: 'warm' }
-  | { type: 'build'; id: number; frames: [PackedFrames, PackedFrames]; aspect: [number, number]; duration: number; limb?: Limb };
+  | { type: 'build'; id: number; frames: [PackedFrames, PackedFrames]; aspect: [number, number]; duration: number; limb?: Limb }
+  /** mid-capture: the frames so far, checked for knee buckles and swing-outs (answered with 'buckles') */
+  | { type: 'buckles'; id: number; frames: [PackedFrames, PackedFrames]; aspect: [number, number]; duration: number; limb?: Limb };
 
 export type FromCaptureWorker =
   | { type: 'ready' }
   | { type: 'built'; id: number; source: CaptureResult['source']; problem: string | null; recording: PackedRecording | null; ms: number }
-  | { type: 'failed'; id: number; error: string };
+  | { type: 'failed'; id: number; error: string }
+  | { type: 'buckles'; id: number; buckles: Buckle[]; swingOuts: SwingOut[]; ms: number };

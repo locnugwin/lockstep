@@ -331,7 +331,7 @@ function buildFindings(
     events.push({
       kind: 'event',
       metric: gw.extraDeg >= NEAR_FALL_DEG ? 'nearFallEvents' : 'stanceKneeGiveWay',
-      title: entry?.title ?? 'Knee gave way',
+      title: entry?.title ?? 'Knee buckled',
       summary: `your ${gw.side} knee bent about ${f0(gw.extraDeg)}° more than usual while you were standing on it`,
       side: gw.side,
       at: at({ t: gw.t, t0: Math.max(0, gw.t - 1.2), t1: Math.min(g.duration, gw.t + 0.8) }),

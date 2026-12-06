@@ -58,6 +58,7 @@ const speechSchema = z.object({
 const time = z.number().min(0).max(3600);
 const safetyEventSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('give-way'), t: time, side: z.enum(['left', 'right']), extraDeg: z.number() }),
+  z.object({ kind: z.literal('swing-out'), t: time, side: z.enum(['left', 'right']), cm: z.number() }),
   z.object({ kind: z.literal('stumble'), t: time, trunkDeg: z.number() }),
   z.object({ kind: z.literal('fall'), t: time }),
   z.object({ kind: z.literal('lost'), t: time }),

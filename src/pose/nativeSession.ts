@@ -8,6 +8,7 @@ import type { Recording, Side } from './landmarks'
 import { buildRecording } from './recording'
 import { HALPE_TO_MP, liftToWorld } from './rtmpose'
 import { aboveKnee, buildTwoCamRecording } from './twoView'
+import { applyLegIdentity, type LegIdentity } from './legIdentity'
 
 export interface NativeTrack {
   model: string
@@ -36,17 +37,19 @@ function rawFrames(view: NativeTrack['views'][string], shift: number): RawFrame[
 
 /** The session's 3D rebuilt from native tracking instead of the live browser tracking. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- session.json is loosely typed
-export function nativeRecording(S: any, N: NativeTrack): Recording | null {
+export function nativeRecording(S: any, N: NativeTrack, legs?: LegIdentity | null): Recording | null {
+  const fix = (view: string, frames: RawFrame[]) => applyLegIdentity(frames, legs?.views[view]?.native)
   const knee: Side | undefined = S.prostheticKnee ?? undefined
   if (S.kind === 'single') {
     const v = N.views.video
     if (!v) return null
-    return buildRecording(rawFrames(v, 0), { aspect: v.W / v.H, lifted: true, limb: aboveKnee(knee) }).recording
+    return buildRecording(fix('video', rawFrames(v, 0)), { aspect: v.W / v.H, lifted: true, limb: aboveKnee(knee) }).recording
   }
   const { side, front } = N.views
   if (!side || !front) return null
   const shift = (v: 'side' | 'front') => (S.videoStart ? S.videoStart[v] - S.recStart : 0)
-  const raw = { side: rawFrames(side, shift('side')), front: rawFrames(front, shift('front')) }
+  const raw = { side: fix('side', rawFrames(side, shift('side'))), front: fix('front', rawFrames(front, shift('front'))) }
   const aspect = { side: side.W / side.H, front: front.W / front.H }
-  return buildTwoCamRecording(raw, aspect, S.duration, knee, S.fps ?? 30).recording
+  // RTMPose keeps the knees apart: no knee rebuild
+  return buildTwoCamRecording(raw, aspect, S.duration, knee, S.fps ?? 30, false).recording
 }
