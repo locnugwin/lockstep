@@ -82,6 +82,9 @@ const BUCKLE_LOADING_SHARE = 0.4
 const BUCKLE_PROSTHETIC_DEG = 15
 /** and the bend must come on under load (rise after heel strike), not be how it landed */
 const BUCKLE_MIN_RISE = 8
+/** a step that lands with the knee already bent this much is stepping down or stopping, not a
+ * knee giving way (real buckles landed at 16-23° and gave way after; a stop landed at 39°) */
+const BUCKLE_MAX_AT_STRIKE = 32
 /** bent this much more than the same person's other leg typically bends (asymmetry) */
 const BUCKLE_VS_OTHER = 10
 /** and past this leg's own usual bend (its 35th-percentile step, so the person's habitual knee
@@ -352,7 +355,7 @@ export function detectDeviations(rec: Recording, gait: GaitResult, opts: Deviati
       // other leg does; or still bent at midstance, not straightening as a loaded knee should
       const pastNorm = m.peak > limit && rise > BUCKLE_MIN_RISE && vsOther > BUCKLE_VS_OTHER && m.peak - ownPeak > BUCKLE_VS_OWN_PEAK
       const noRecovery = m.mid > limit && m.mid > m.peak - 4 && rise > BUCKLE_MIN_RISE && m.mid - ownMid > BUCKLE_VS_OWN_MID
-      if (!pastNorm && !noRecovery) continue
+      if ((!pastNorm && !noRecovery) || m.atStrike > BUCKLE_MAX_AT_STRIKE) continue
       flagged++
       const marked = m.peak > Math.max(limit, ownPeak) + BUCKLE_MARKED_EXTRA || m.sink > Math.max(0.04, 2 * typicalSink)
       items.push({

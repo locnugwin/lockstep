@@ -3,6 +3,7 @@ import type { BodyPart, DebriefSide, ExerciseMove } from '@/coach/liveDebriefTyp
 import type { Lm, RawFrame } from '@/pose/cleanup';
 import type { Recording } from '@/pose/landmarks';
 import type { LivePoseFeed } from '@/pose/liveLift';
+import type { Buckle, SwingOut } from '@/coach/buckles';
 
 /**
  * Contracts between the pieces of the /live page (src/pages/LiveDemoPage.tsx):
@@ -66,6 +67,11 @@ export interface LiveCams {
   captureElapsed(): number;
   /** every frame of the primary camera while capturing (t from capture start): for the safety watch */
   onCaptureFrame(fn: (f: RawFrame) => void): () => void;
+  /**
+   * Mid-capture: knee buckles and swing-outs in the walk so far (built and checked off the page,
+   * in the recording worker). null when a check is already running or there is no worker.
+   */
+  checkForm(): Promise<{ buckles: Buckle[]; swingOuts: SwingOut[] } | null>;
   /** stop keeping frames and build the recording (two-view when both cameras saw the walker) */
   finishCapture(): Promise<CaptureResult>;
   /** stop keeping frames and throw them away */
@@ -91,6 +97,11 @@ export interface SimHandle {
   setFlare(flare: SimFlare | null): void;
   /** glide the camera to a framing (the user can still orbit / pan / zoom after) */
   setView(view: 'angle' | 'side' | 'front', side?: DebriefSide | null): void;
+  /**
+   * replay: show the same walk done right (each knee buckle held firm, each swing-out brought
+   * straight through) as a second body beside the walker's own, in step with it; or hide it
+   */
+  setCompare(on: boolean): void;
   /** where a body part is on the page right now (null before the body is drawn) */
   project(part: BodyPart, side: DebriefSide | null): PagePoint | null;
 }

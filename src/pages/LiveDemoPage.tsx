@@ -39,6 +39,20 @@ type Stage =
 
 /** enough walking to be worth reviewing when a capture ends early */
 const MIN_REVIEW_S = 10;
+/**
+ * How often (s) the walk so far is checked for knee buckles mid-walk. A check builds the walk
+ * off the page (~0.3-0.8 s) and only one runs at a time, so this is in effect back to back:
+ * each step is judged within about a second of the foot leaving the floor.
+ */
+const BUCKLE_CHECK_S = 0.5;
+/** a second buckle this soon (s) after the last buckle line doesn't cut that line off */
+const BUCKLE_REPEAT_S = 3;
+/**
+ * Swing-outs are coaching, not a scare: called out at most this many times a walk, this far
+ * apart (s), and never over a worried line. Every one is still kept for the review.
+ */
+const SWING_OUT_CALLS = 2;
+const SWING_OUT_GAP_S = 6;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 const pick = <T,>(list: T[], n: number) => list[n % list.length];
@@ -275,9 +289,11 @@ export default function LiveDemoPage() {
       // read the next line ahead so there is no gap after Next
       const next = steps.current[i + 1];
       if (next) m.prefetch(next.say);
+      if (step.kind === 'point' && step.correction) m.prefetch(step.correction.say);
       m.setIdle(false);
       m.pointAt(null);
       s?.setFlare(null);
+      s?.setCompare(false);
       setActive(null);
       // moving on mid-drag must not leave the plan half off the screen, or an exercise unticked
       if (step.kind !== 'plan') dockPanel();
@@ -315,6 +331,15 @@ export default function LiveDemoPage() {
           s?.pause(f.pauseAt);
         }
         await spoken;
+        // a buckle or a swing-out: the same step done right beside theirs, and how to step instead
+        if (step.correction && live()) {
+          m.pointAt(null);
+          s?.setFlare(null);
+          s?.setCompare(true);
+          s?.play([f.t0, f.t1], 0.4);
+          setShown({ ...step, title: step.correction.title, stat: null });
+          await say(step.correction.say);
+        }
       } else if (step.kind === 'plan') {
         s?.setView('angle');
         s?.play(null, 1);
@@ -449,10 +474,55 @@ export default function LiveDemoPage() {
     if (stage !== 'walk') return;
     const stopFrames = cams.onCaptureFrame((f) => watch.current.add(f));
     let lastCheck = 0;
+    let lastBuckleCheck = 0;
     let lastWorry = -99;
+    let lastBuckleLine = -99;
+    let swingCalls = 0;
+    let lastSwingLine = -99;
+    let over = false;
+    // the buckle and swing-out lines are said the moment they're needed: have the voice ready
+    melissa.current?.prefetch(lines.giveWay);
+    for (const l of lines.swingOut.slice(0, SWING_OUT_CALLS)) melissa.current?.prefetch(l);
+    /** react to one safety event; false when the walk is over (a fall) */
+    const react = (e: SafetyEvent, t: number) => {
+      if (e.kind === 'fall') {
+        over = true;
+        clearInterval(id);
+        moments.current.push(e);
+        run.current++;
+        go('safety');
+        void say(lines.fall, 'worry');
+        return false;
+      }
+      if (e.kind !== 'lost') moments.current.push(e);
+      if (e.kind === 'swing-out') {
+        // a word of coaching: not over a worried line, and only now and then
+        if (swingCalls >= SWING_OUT_CALLS || t - lastSwingLine < SWING_OUT_GAP_S || t - lastWorry < 4 || t - lastBuckleLine < BUCKLE_REPEAT_S) return true;
+        lastSwingLine = t;
+        void say(lines.swingOut[swingCalls++ % lines.swingOut.length]);
+        for (const d of lines.during) if (d.at > t && d.at < t + 4) saidDuring.current.add(d.at);
+        return true;
+      }
+      if (e.kind === 'give-way') {
+        // a buckle cuts in over anything she's saying (speak() hushes the current line), but
+        // not over her own buckle line a moment ago
+        if (t - lastBuckleLine < BUCKLE_REPEAT_S) return true;
+        lastBuckleLine = t;
+      } else if (t - lastWorry < 7) {
+        // one worried line at a time: a stumble and a buckle a second apart are the same scare
+        return true;
+      }
+      lastWorry = t;
+      void say(e.kind === 'lost' ? lines.lost : e.kind === 'give-way' ? lines.giveWay : lines.stumble, 'worry');
+      // a worried word takes the place of the next bit of encouragement
+      for (const d of lines.during) if (d.at > t && d.at < t + 5) saidDuring.current.add(d.at);
+      return true;
+    };
     const id = setInterval(() => {
+      if (over) return;
       const t = cams.captureElapsed();
       if (t >= CAPTURE_SECONDS) {
+        over = true;
         clearInterval(id);
         void finish();
         return;
@@ -461,23 +531,17 @@ export default function LiveDemoPage() {
       // safety first: worried words interrupt encouragement
       if (t - lastCheck >= 1) {
         lastCheck = t;
-        for (const e of watch.current.check(t)) {
-          if (e.kind === 'fall') {
-            clearInterval(id);
-            moments.current.push(e);
-            run.current++;
-            go('safety');
-            void say(lines.fall, 'worry');
-            return;
-          }
-          if (e.kind !== 'lost') moments.current.push(e);
-          // one worried line at a time: a stumble and a give-way a second apart are the same scare
-          if (t - lastWorry < 7) continue;
-          lastWorry = t;
-          void say(e.kind === 'lost' ? lines.lost : e.kind === 'give-way' ? lines.giveWay : lines.stumble, 'worry');
-          // a worried word takes the place of the next bit of encouragement
-          for (const d of lines.during) if (d.at > t && d.at < t + 5) saidDuring.current.add(d.at);
-        }
+        for (const e of watch.current.check(t)) if (!react(e, t)) return;
+      }
+      // knee buckles and swing-outs: the walk so far is built and checked off the page (the recording worker)
+      if (t - lastBuckleCheck >= BUCKLE_CHECK_S) {
+        lastBuckleCheck = t;
+        void cams.checkForm().then((form) => {
+          if (over || !form) return;
+          const now = cams.captureElapsed();
+          for (const e of watch.current.buckleEvents(form.buckles)) if (!react(e, now)) return;
+          for (const e of watch.current.swingOutEvents(form.swingOuts)) if (!react(e, now)) return;
+        });
       }
       for (const d of lines.during) {
         if (t >= d.at && !saidDuring.current.has(d.at)) {
@@ -487,6 +551,7 @@ export default function LiveDemoPage() {
       }
     }, 200);
     return () => {
+      over = true;
       clearInterval(id);
       stopFrames();
     };
@@ -597,6 +662,13 @@ export default function LiveDemoPage() {
             <div key={at} className="pointer-events-none absolute top-4 left-1/2 flex max-w-[calc(100%-22rem)] -translate-x-1/2 animate-rise-in items-center gap-3 overflow-hidden rounded-2xl whitespace-nowrap bg-white/10 px-4 py-2.5 text-white backdrop-blur-md [animation-duration:400ms]">
               <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${point.tone === 'positive' ? 'bg-emerald-400' : point.focus.flare === 2 ? 'bg-red-500' : 'bg-orange-400'}`} />
               <span className="text-sm font-semibold">{point.title}</span>
+              {point.correction && point.title === point.correction.title && (
+                // the two bodies on the stage: theirs, and the same step done right beside it
+                <span className="flex items-center gap-3 text-sm text-white/75">
+                  <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#a3be8c]" />You</span>
+                  <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-[#b48ead]" />Done right</span>
+                </span>
+              )}
               {point.stat && (
                 <span className="text-sm text-white/75">
                   {point.stat.label} <span className="font-semibold text-white">{point.stat.value}</span>

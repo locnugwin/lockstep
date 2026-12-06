@@ -50,7 +50,19 @@ export type DebriefStep =
   /** over the replay playing through: sets the scene */
   | { kind: 'intro'; say: string }
   /** one thing noticed: 2-3 positive, 1-2 negative (a 'hardware' one is about the prosthesis, not the person) */
-  | { kind: 'point'; tone: 'positive' | 'negative' | 'hardware'; title: string; say: string; focus: DebriefFocus; stat: { label: string; value: string; delta: string | null } | null }
+  | {
+      kind: 'point';
+      tone: 'positive' | 'negative' | 'hardware';
+      title: string;
+      say: string;
+      focus: DebriefFocus;
+      stat: { label: string; value: string; delta: string | null } | null;
+      /**
+       * for a knee buckle or a swing-out: said after `say`, while the same step done right plays
+       * beside theirs (SimHandle.setCompare): how to step instead
+       */
+      correction?: { title: string; say: string } | null;
+    }
   /** Melissa pulls the training plan panel in */
   | { kind: 'plan'; say: string; title: string; exercises: PlanCard[] }
   /** Melissa acts out exercise `index` of the plan step's cards */

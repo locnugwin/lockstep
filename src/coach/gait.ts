@@ -1,4 +1,5 @@
 import { LEG, LM, kneeFlexion, type Point, type Recording, type Side } from '../pose/landmarks';
+import { findFormEvents } from './buckles';
 
 /**
  * Gait events and per-step numbers from a cleaned recording (world landmarks: metres,
@@ -81,6 +82,8 @@ export interface GaitAnalysis {
   turns: number[];
   steps: Step[];
   giveWays: GiveWay[];
+  /** the swinging leg kicked out to the side: when it was furthest out, and how far (cm) */
+  swingOuts: { side: Side; t: number; cm: number }[];
   stumbles: { t: number; trunkDeg: number }[];
   hipWidth: number;
   /** mean knee/ankle visibility per side, 0–1 */
@@ -159,7 +162,11 @@ function peaks(xs: number[], a: number, b: number, half: number, promHalf: numbe
   return found;
 }
 
-export function analyzeGait(rec: Recording): GaitAnalysis {
+/**
+ * `form: false` skips the knee-buckle and swing-out checks (a full gait analysis of their own),
+ * for callers that only want the rest, e.g. the live watch's per-second stumble check.
+ */
+export function analyzeGait(rec: Recording, opts: { form?: boolean } = {}): GaitAnalysis {
   const frames = rec.frames;
   const n = frames.length;
   const t = frames.map((f) => f.t);
@@ -393,37 +400,15 @@ export function analyzeGait(rec: Recording): GaitAnalysis {
     };
   });
 
-  // ---- knee giving way while standing on the leg -----------------------------------------
-  // Each stance's knee curve against this leg's own typical one (median, on a 0–100% stance
-  // clock), so it fits whatever this knee normally does: a rotationplasty, mechanical or
-  // anatomical knee all bend differently as they take weight. The last part of stance is
-  // left out: the knee normally starts bending there for the next swing.
-  const giveWays: GiveWay[] = [];
-  const BINS = 40;
-  const CHECK_UNTIL = 0.75;
-  for (const s of SIDES) {
-    const stances = steps
-      .filter((x) => x.side === s && x.stance !== null && x.stance > 0.15)
-      .map((x) => ({ a: x.i, b: x.i + Math.round(x.stance! * fps) }))
-      .filter(({ b }) => b < n);
-    if (stances.length < 4) continue;
-    const curves = stances.map(({ a, b }) =>
-      Array.from({ length: BINS }, (_, k) => {
-        const x = a + ((b - a) * k) / (BINS - 1);
-        const lo = Math.floor(x);
-        const hi = Math.min(b, lo + 1);
-        return knee[s][lo] + (knee[s][hi] - knee[s][lo]) * (x - lo);
-      }),
-    );
-    const typical = Array.from({ length: BINS }, (_, k) => median(curves.map((c) => c[k])));
-    curves.forEach((c, j) => {
-      let worst = { extra: 0, k: 0 };
-      for (let k = 0; k < BINS * CHECK_UNTIL; k++) if (c[k] - typical[k] > worst.extra) worst = { extra: c[k] - typical[k], k };
-      if (worst.extra < GIVE_WAY_DEG) return;
-      const { a, b } = stances[j];
-      giveWays.push({ side: s, t: t[a + Math.round(((b - a) * worst.k) / (BINS - 1))], extraDeg: worst.extra });
-    });
-  }
+  // ---- knee buckling while standing on the leg -------------------------------------------
+  // The form check's buckle detector (src/coach/buckles.ts): each stance against the norm and
+  // this leg's own usual bend, judged by prosthetic side when the recording carries it. Tested
+  // on real captures (feigned buckles and normal walks); the per-stance knee-curve comparison
+  // it replaces raised several false alarms on every normal walk.
+  const form = opts.form === false ? { buckles: [], swingOuts: [] } : findFormEvents(rec);
+  const giveWays: GiveWay[] = form.buckles.map((b) => ({ side: b.side, t: b.t, extraDeg: b.extraDeg }));
+  // the swinging leg going out to the side (a kick-out), from the same check
+  const swingOuts = form.swingOuts.map((o) => ({ side: o.side, t: o.t, cm: o.cm }));
 
   // ---- sudden trunk pitch (stumble) --------------------------------------------------------
   const stumbles: { t: number; trunkDeg: number }[] = [];
@@ -441,6 +426,7 @@ export function analyzeGait(rec: Recording): GaitAnalysis {
     turns,
     steps,
     giveWays: giveWays.sort((x, y) => x.t - y.t),
+    swingOuts,
     stumbles,
     hipWidth,
     visibility,

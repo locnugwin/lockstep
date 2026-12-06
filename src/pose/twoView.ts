@@ -428,6 +428,37 @@ const MAX_LAG_SEC = 0.6
 /** swap the cameras when the "side" one sees the hips this many times wider than the "front" one */
 const SWAP_MARGIN = 2
 
+/** re-pair knees and feet when that makes the shins this much (share of a shin) closer to their usual length */
+const SHIN_PAIR_GAIN = 0.25
+
+/**
+ * The browser's pose model often swaps just the knees in a side view: each knee sits on a real
+ * knee, but on the other leg, so each drawn shin runs from one leg's knee to the other leg's
+ * foot (an X between the legs). A shin keeps its length, and a wrongly paired one comes out much
+ * too long or short: where swapping the two knees brings both shins clearly closer to their
+ * usual lengths, the knees are swapped.
+ */
+function pairShins(frames: RawFrame[], aspect: number): RawFrame[] {
+  const d = (a: Lm, b: Lm) => Math.hypot((a.x - b.x) * aspect, a.y - b.y)
+  const med = (v: number[]) => (v.length ? v.sort((a, b) => a - b)[v.length >> 1] : NaN)
+  const shin = {
+    left: med(frames.filter((f) => f.img).map((f) => d(f.img![25], f.img![27]))),
+    right: med(frames.filter((f) => f.img).map((f) => d(f.img![26], f.img![28]))),
+  }
+  if (!(shin.left > 0 && shin.right > 0)) return frames
+  return frames.map((f) => {
+    const im = f.img
+    if (!im) return f
+    const kept = Math.abs(d(im[25], im[27]) - shin.left) + Math.abs(d(im[26], im[28]) - shin.right)
+    const swapped = Math.abs(d(im[26], im[27]) - shin.left) + Math.abs(d(im[25], im[28]) - shin.right)
+    if (kept - swapped < SHIN_PAIR_GAIN * (shin.left + shin.right)) return f
+    const out = im.slice()
+    out[25] = im[26]
+    out[26] = im[25]
+    return { ...f, img: out }
+  })
+}
+
 /** knees closer than this (share of the leg's length) in a side view are on top of each other */
 const KNEE_COLLAPSE = 0.1
 /** ...while the ankles are at least this far apart: the legs are not simply side by side */
@@ -527,7 +558,7 @@ export function buildTwoCamRecording(
       const legVis = [25, 26, 27, 28].reduce((s, i) => s + f.img![i].visibility, 0) / 4
       return legVis < MIN_LEG_VIS ? { t: f.t, img: null, world: null } : f
     })
-    const gated = isSide && splitKnees ? splitCollapsedKnees(seen, aspect[v]) : seen
+    const gated = isSide && splitKnees ? splitCollapsedKnees(pairShins(seen, aspect[v]), aspect[v]) : seen
     // clean up on the camera's own frame times, then put both cameras on one fps timeline
     // (they share a clock). Resampling first would feed the clean-up interpolated frames.
     const cleaned = cleanupClip(gated, aspect[v], { labelTrust: 0.3, limb: aboveKnee(prostheticSide) }).frames

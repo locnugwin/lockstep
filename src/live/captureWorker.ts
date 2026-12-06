@@ -1,3 +1,4 @@
+import { findFormEvents } from '@/coach/buckles';
 import { buildCapture, packRecording, unpackFrames, type FromCaptureWorker, type ToCaptureWorker } from './buildCapture';
 
 /**
@@ -13,6 +14,19 @@ const scope = self as unknown as {
 
 scope.onmessage = ({ data: msg }) => {
   if (msg.type === 'warm') return scope.postMessage({ type: 'ready' });
+  if (msg.type === 'buckles') {
+    // the capture so far, built as at the end, and checked for knee buckles and swing-outs (the live coach's
+    // worried word mid-walk); a failure only means no word this time
+    try {
+      const t0 = performance.now();
+      const { recording } = buildCapture([unpackFrames(msg.frames[0]), unpackFrames(msg.frames[1])], msg.aspect, msg.duration, msg.limb);
+      const { buckles, swingOuts } = recording ? findFormEvents(recording) : { buckles: [], swingOuts: [] };
+      scope.postMessage({ type: 'buckles', id: msg.id, buckles, swingOuts, ms: performance.now() - t0 });
+    } catch {
+      scope.postMessage({ type: 'buckles', id: msg.id, buckles: [], swingOuts: [], ms: 0 });
+    }
+    return;
+  }
   try {
     const t0 = performance.now();
     const { recording, source, problem } = buildCapture([unpackFrames(msg.frames[0]), unpackFrames(msg.frames[1])], msg.aspect, msg.duration, msg.limb);
