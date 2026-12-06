@@ -1,13 +1,15 @@
 import * as ort from 'onnxruntime-web'
 import type { Lm } from './cleanup'
 import { appearanceHistogram, legAsymmetry } from './appearance'
+import { NativePose, type PoseSession } from './nativePose'
 import { MIN_SUBJECT_HEIGHT, type Candidate } from './subjectTrack'
 import { clipTorso, imageTorso } from './scale'
 import { fastSimccHead } from './onnxPatch'
 
 /**
- * RTMPose (Halpe-26: body + heel/big-toe/small-toe) running in the browser via
- * onnxruntime-web, top-down: a YOLOX person detector finds the subject's box, RTMPose
+ * RTMPose (Halpe-26: body + heel/big-toe/small-toe), top-down. The networks run on the
+ * native pose server when one is running on this machine (`npm run pose`, see nativePose.ts),
+ * otherwise in the browser via onnxruntime-web: a YOLOX person detector finds the subject's box, RTMPose
  * estimates keypoints inside it. Pre/post-processing mirrors rtmlib exactly (the
  * configuration benchmarked on ProGait).
  *
@@ -116,12 +118,25 @@ function inputCanvas(w: number, h: number) {
   return ctx
 }
 
+/** an in-browser onnxruntime session, as the interface it shares with a native one */
+const inBrowser = (s: ort.InferenceSession): PoseSession => ({
+  inputNames: s.inputNames,
+  outputNames: s.outputNames,
+  run: async (feeds) => (await s.run(feeds as ort.InferenceSession.FeedsType)) as Awaited<ReturnType<PoseSession['run']>>,
+  release: () => s.release(),
+})
+const fileName = (url: string) => url.slice(url.lastIndexOf('/') + 1)
+
 /** a loaded person detector plus the letterbox canvas sized for it */
 interface Detector {
-  session: ort.InferenceSession
+  session: PoseSession
   size: number
   ctx: OffscreenCanvasRenderingContext2D
   input: Float32Array
+}
+
+function makeDetector(session: PoseSession, size: number): Detector {
+  return { session, size, ctx: inputCanvas(size, size), input: new Float32Array(3 * size * size) }
 }
 
 /** One camera frame to estimate (see estimateMany). */
@@ -182,10 +197,13 @@ export class RtmPose {
   /** loads the accurate detector on demand when the live one is a faster stand-in */
   private loadThoroughDet: (() => Promise<Detector>) | null
   private thoroughDet: Promise<Detector> | null = null
-  private pose: ort.InferenceSession
+  private pose: PoseSession
+  /** the native server connection, when the networks run there */
+  private native: NativePose | null
   /**
    * Several crops per pose run. On WebGPU a batch of 2 costs 8.3 ms vs 6.6 ms for one, so
-   * two cameras are posed together; on WASM a batch costs more than separate runs.
+   * two cameras are posed together; on WASM a batch costs more than separate runs, and the
+   * native server's models are opened for one crop at a time.
    */
   private poseBatches: boolean
   readonly backend: string
@@ -207,10 +225,11 @@ export class RtmPose {
 
   private constructor(
     liveDet: Detector,
-    pose: ort.InferenceSession,
+    pose: PoseSession,
     poseBatches: boolean,
     backend: string,
     loadThoroughDet: (() => Promise<Detector>) | null,
+    native: NativePose | null = null,
   ) {
     this.liveDet = liveDet
     this.det = liveDet
@@ -218,6 +237,7 @@ export class RtmPose {
     this.poseBatches = poseBatches
     this.backend = backend
     this.loadThoroughDet = loadThoroughDet
+    this.native = native
   }
 
   /** @param detector the accurate detector, for offline analysis (live tracking uses LIVE_DETECTOR) */
@@ -231,17 +251,36 @@ export class RtmPose {
       if (!res?.ok || type.includes('text/html'))
         throw new Error(`RTMPose model file ${url} is missing. Run "npm run models" (or "npm install"), then reload.`)
     }
+    // A native server on this machine beats anything a browser without WebGPU can do, and
+    // matches WebGPU on most laptops. No server (the usual case elsewhere) costs one failed
+    // connection attempt.
+    const native = await NativePose.connect()
+    if (native) {
+      try {
+        onProgress?.('Loading RTMPose (native)…')
+        const loadDet = async (d: RtmDetector) => {
+          const { url, size } = RTM_MODELS.det[d]
+          return makeDetector(await native.open(fileName(url), [1, 3, size, size]), size)
+        }
+        const [det, pose] = await Promise.all([loadDet(LIVE_DETECTOR), native.open(fileName(RTM_MODELS.pose), [1, 3, POSE_H, POSE_W])])
+        const thorough = LIVE_DETECTOR === detector ? null : () => loadDet(detector)
+        return new RtmPose(det, pose, false, `native ${native.device}`, thorough, native)
+      } catch (e) {
+        console.warn('Native pose server unusable, running in the browser instead:', e)
+        native.close()
+      }
+    }
     const eps: Ep[] = 'gpu' in navigator ? ['webgpu', 'wasm'] : ['wasm']
     onProgress?.(`Loading RTMPose (${epLabel(eps[0])})…`)
 
     const loadPose = async (ep: Ep) => {
-      if (ep !== 'webgpu') return createSession(RTM_MODELS.pose, ep)
+      if (ep !== 'webgpu') return inBrowser(await createSession(RTM_MODELS.pose, ep))
       const bytes = new Uint8Array(await (await fetch(RTM_MODELS.pose)).arrayBuffer())
-      return createSession(fastSimccHead(bytes, POSE_H / 32, POSE_W / 32) ?? bytes, ep)
+      return inBrowser(await createSession(fastSimccHead(bytes, POSE_H / 32, POSE_W / 32) ?? bytes, ep))
     }
     const loadDet = async (d: RtmDetector, ep: Ep): Promise<Detector> => {
       const { url, size } = RTM_MODELS.det[d]
-      return { session: await createSession(url, ep), size, ctx: inputCanvas(size, size), input: new Float32Array(3 * size * size) }
+      return makeDetector(inBrowser(await createSession(url, ep)), size)
     }
     const [det, pose] = await Promise.all([
       loadFirst(eps, (ep) => loadDet(LIVE_DETECTOR, ep)),
@@ -275,13 +314,14 @@ export class RtmPose {
     }
   }
 
-  /** free the ONNX sessions (~150 MB of weights); the instance is unusable afterwards */
+  /** free the ONNX sessions (~150 MB of weights) or the server connection; the instance is unusable afterwards */
   async release() {
     if (this.released) return
     this.released = true
     await this.running
     const thorough = await this.thoroughDet?.catch(() => null)
     await Promise.allSettled([this.liveDet.session.release(), thorough?.session.release(), this.pose.release()])
+    this.native?.close()
   }
 
   private track<T>(p: Promise<T>): Promise<T> {

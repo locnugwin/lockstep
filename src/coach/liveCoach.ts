@@ -53,7 +53,24 @@ export function checkPosition(img: Lm[] | null): PositionCheck {
 
 export const lines = {
   hello: (name: string) => `Hi ${name}! Turn on your camera and stand where it can see you from head to toe.`,
+  /** said when Melissa is tapped: who she is, then what to do */
+  intro: (name: string) => [
+    `Hi ${name}! I'm Melissa, your walking coach. We're going to take a thirty second walk together.`,
+    "Step back until I can see all of you in the cameras, head to toe. When you're in frame and ready, give me a big thumbs up.",
+  ],
   ready: "Perfect, I can see all of you. Give me a thumbs up when you're ready to walk.",
+  /** now and then while waiting for the thumbs up (the person is in frame) */
+  reminders: [
+    "Whenever you're ready, give me a big thumbs up.",
+    "Take your time. A thumbs up when you're settled, and we'll start.",
+    "I can see you nicely. Thumbs up when you're ready to walk.",
+    "No rush at all. Hold a thumbs up up high when you want to begin.",
+  ],
+  /** now and then while waiting, when no one is in view */
+  comeIn: [
+    "Step into view of the cameras so I can see all of you, then give me a thumbs up.",
+    "I can't quite see you yet. Come into frame, head to toe, and give me a thumbs up when you're ready.",
+  ],
   notThumbsUp: "I see your hand. Make it a thumbs up when you're ready.",
   confirmed: 'Got it! Starting in three, two, one.',
   go: 'Go ahead and walk, nice and natural, at your usual pace. Turn around whenever you need to.',
@@ -65,6 +82,9 @@ export const lines = {
     { at: 27, text: 'Last few steps.' },
   ],
   done: (name: string) => `And stop. Great work, ${name}! Give me a moment to look at that walk.`,
+  /** the end of the walk on /live: short, the replay comes up while she says it */
+  wrap: (name: string) => `And stop! Lovely work, ${name}. Let's look at it together.`,
+  again: "Ready when you are. Give me a thumbs up and we'll go again.",
   giveWay: 'Whoa, careful! Are you okay? Take a second to get steady before you keep going.',
   stumble: 'Careful there! Steady yourself first. There is no rush.',
   lost: "I've lost sight of you. Step back into view when you can.",

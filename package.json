@@ -9,6 +9,7 @@
     "native:setup": "sh tools/native-track/setup.sh",
     "dev:web": "vite",
     "dev:mastra": "mastra dev",
+    "pose": "uv run scripts/pose-server.py",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",

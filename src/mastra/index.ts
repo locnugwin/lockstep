@@ -8,12 +8,13 @@ import { Observability, MastraStorageExporter, MastraPlatformExporter, Sensitive
 import { debriefWorkflow } from './workflows/debrief-workflow';
 import { coachAgent } from './agents/coach-agent';
 import { gestureAgent } from './agents/gesture-agent';
+import { debriefAgent } from './agents/debrief-agent';
 import { coachRoutes } from './routes';
 
 
 export const mastra = new Mastra({
   workflows: { debriefWorkflow },
-  agents: { coachAgent, gestureAgent },
+  agents: { coachAgent, gestureAgent, debriefAgent },
   server: {
     apiRoutes: coachRoutes,
     // a 30 s capture is ~1 MB of landmarks; leave room for longer ones (and thumbs-up photos)

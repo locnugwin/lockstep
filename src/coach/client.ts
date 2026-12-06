@@ -1,5 +1,7 @@
 import type { Recording } from '../pose/landmarks';
 import type { Debrief } from './debrief';
+import type { SafetyEvent } from './liveCoach';
+import type { DebriefStreamLine } from './liveDebriefTypes';
 import type { TrainingPlan } from './plan';
 import type { SessionAnalysis } from './session';
 import type { StoredSession } from './store';
@@ -26,3 +28,56 @@ export const getSession = (id: string) => call<StoredSession>(`/coach/sessions/$
 
 export const getDebrief = (id: string, fresh = false) =>
   call<Debrief>(`/coach/sessions/${encodeURIComponent(id)}/debrief${fresh ? '?fresh=1' : ''}`, { method: 'POST' });
+
+/**
+ * The spoken debrief for /live: posts the walk once and calls `onLine` for every line of the
+ * stream as it arrives (the session id, then one step at a time, then `done`), so the coach
+ * can start talking while the rest is still being written. Resolves when the stream ends;
+ * rejects when the request fails, the connection drops, or `signal` aborts it.
+ */
+export async function streamLiveDebrief(
+  recording: Recording,
+  opts: { events?: SafetyEvent[]; signal?: AbortSignal; onLine: (line: DebriefStreamLine) => void },
+): Promise<void> {
+  const res = await fetch('/coach/live-debrief', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+    body: JSON.stringify({
+      recording: { frames: recording.frames, duration: recording.duration, createdAt: recording.createdAt },
+      events: opts.events ?? [],
+    }),
+    signal: opts.signal,
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error ?? `${res.status} ${res.statusText}`);
+  }
+  const take = (text: string) => {
+    const line = text.trim();
+    if (!line) return;
+    let parsed: DebriefStreamLine;
+    try {
+      parsed = JSON.parse(line) as DebriefStreamLine;
+    } catch {
+      return; // half a line from a broken connection: the read below reports it
+    }
+    opts.onLine(parsed);
+  };
+  if (!res.body) {
+    // no streaming here: everything at once
+    (await res.text()).split('\n').forEach(take);
+    return;
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    lines.forEach(take);
+  }
+  take(buffer + decoder.decode());
+}
