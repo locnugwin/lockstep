@@ -475,10 +475,36 @@ function gaussian(x: Float64Array, sigma: number): Float64Array {
 export function rigidBones(frames: RawFrame[]): RawFrame[] {
   const med = (v: number[]) => (v.length ? v.sort((a, b) => a - b)[v.length >> 1] : 0)
   const d = (a: Lm, b: Lm) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
+  const shift = (w: Lm[], idx: number[], dx: number, dy: number, dz: number) => {
+    for (const i of idx) w[i] = { ...w[i], x: w[i].x + dx, y: w[i].y + dy, z: w[i].z + dz }
+  }
+
+  // pelvis: constant hip width, symmetric about the hip centre; each leg moves with its hip
+  const hipW = med(frames.filter((f) => f.world).map((f) => d(f.world![LEG.left.hip], f.world![LEG.right.hip])))
+  if (hipW)
+    for (const f of frames) {
+      const w = f.world
+      if (!w) continue
+      const L = w[LEG.left.hip]
+      const R = w[LEG.right.hip]
+      const cur = d(L, R)
+      if (cur < 1e-6) continue
+      const k = (hipW / cur - 1) / 2
+      const dx = (L.x - R.x) * k
+      const dy = (L.y - R.y) * k
+      const dz = (L.z - R.z) * k
+      const l = LEG.left
+      const r = LEG.right
+      shift(w, [l.hip, l.knee, l.ankle, l.heel, l.toe], dx, dy, dz)
+      shift(w, [r.hip, r.knee, r.ankle, r.heel, r.toe], -dx, -dy, -dz)
+    }
+
   for (const side of ['left', 'right'] as const) {
     const l = LEG[side]
     const thigh = med(frames.filter((f) => f.world).map((f) => d(f.world![l.hip], f.world![l.knee])))
     const shin = med(frames.filter((f) => f.world).map((f) => d(f.world![l.knee], f.world![l.ankle])))
+    const heel = med(frames.filter((f) => f.world).map((f) => d(f.world![l.ankle], f.world![l.heel])))
+    const toe = med(frames.filter((f) => f.world).map((f) => d(f.world![l.ankle], f.world![l.toe])))
     if (!thigh || !shin) continue
     for (const f of frames) {
       const w = f.world
@@ -500,6 +526,9 @@ export function rigidBones(frames: RawFrame[]): RawFrame[] {
       // moving the knee drags the ankle + foot along; then fix the shin
       setLen(w[l.hip], w[l.knee], thigh, [l.knee, l.ankle, l.heel, l.toe])
       setLen(w[l.knee], w[l.ankle], shin, [l.ankle, l.heel, l.toe])
+      // the foot keeps its shape too (heel and toe at fixed distances from the ankle)
+      if (heel) setLen(w[l.ankle], w[l.heel], heel, [l.heel])
+      if (toe) setLen(w[l.ankle], w[l.toe], toe, [l.toe])
     }
   }
   return frames

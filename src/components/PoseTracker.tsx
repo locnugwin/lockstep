@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { drawPose as draw } from '@/pose/drawPose'
-import { usePoseEstimator, type PoseModel } from '@/pose/usePoseLandmarker'
+import { usePoseEstimator, type FrameSource, type PoseModel } from '@/pose/usePoseLandmarker'
 import { analyzeVideo } from '@/pose/analyzeVideo'
 import type { CleanupStats, RawFrame } from '@/pose/cleanup'
 import { buildRecording } from '@/pose/recording'
+import { StreamRecorder, round4, saveDebug, sessionName, videoMime } from '@/pose/debugSession'
 import { LandmarkSmoother } from '@/pose/oneEuro'
 import { SpikeGuard } from '@/pose/spikeGuard'
 import { LEG, SIDE_COLORS, kneeFlexion, type Point, type Recording } from '@/pose/landmarks'
@@ -25,6 +26,8 @@ interface Readout {
 
 interface Props {
   onRecording: (rec: Recording) => void
+  /** dev server: the session folder the recording was saved to, once its video is written */
+  onSaved?: (session: string) => void
 }
 
 const ANALYSIS_FPS = 30
@@ -38,7 +41,7 @@ interface Analysis {
 
 const toPoints = (f: RawFrame): Point[] => f.world!.map((p) => [p.x, p.y, p.z, p.visibility] as Point)
 
-export default function PoseTracker({ onRecording }: Props) {
+export default function PoseTracker({ onRecording, onSaved }: Props) {
   const [poseModel, setPoseModel] = useState<PoseModel>('rtmpose')
   const model = usePoseEstimator(poseModel)
   const [analysis, setAnalysis] = useState<Analysis | null>(null)
@@ -74,6 +77,8 @@ export default function PoseTracker({ onRecording }: Props) {
     /** raw (spike-guarded, unsmoothed) frames of the current webcam recording */
     frames: [] as RawFrame[],
     recMeta: { aspect: 16 / 9, lifted: false, knee: undefined as 'left' | 'right' | undefined },
+    /** dev: camera video being recorded alongside the tracking */
+    camRec: null as StreamRecorder | null,
     recStart: 0,
     recording: false,
     fpsCount: 0,
@@ -165,13 +170,35 @@ export default function PoseTracker({ onRecording }: Props) {
     L.frames = []
     // same clean-up as "Analyze whole clip": trims the walk-up/walk-away to the camera,
     // repairs glitches, keeps a consistent facing through turns
-    const { recording: rec } = buildRecording(frames, {
+    const { recording: rec, clean } = buildRecording(frames, {
       aspect: L.recMeta.aspect,
       lifted: L.recMeta.lifted,
       limb: L.recMeta.knee && { side: L.recMeta.knee, level: 'transfemoral' },
     })
     if (rec) onRecording(rec)
-  }, [onRecording])
+    // dev server: keep the session (video + tracking + 3D) in debug-sessions/ for inspection
+    const camRec = L.camRec
+    L.camRec = null
+    if (import.meta.env.DEV) {
+      const session = sessionName()
+      const data = {
+        kind: 'single',
+        createdAt: Date.now(),
+        source: sourceRef.current.kind,
+        recStart: L.recStart,
+        aspect: L.recMeta.aspect,
+        lifted: L.recMeta.lifted,
+        prostheticKnee: L.recMeta.knee ?? null,
+        raw: frames,
+        clean,
+        recording: rec,
+      }
+      void Promise.all([
+        saveDebug(session, 'session.json', JSON.stringify(data, round4)),
+        camRec?.stop().then(({ blob, ext }) => saveDebug(session, `video.${ext}`, blob)),
+      ]).then(() => onSaved?.(session))
+    } else void camRec?.stop()
+  }, [onRecording, onSaved])
 
   const startRecording = () => {
     const video = videoRef.current
@@ -184,6 +211,10 @@ export default function PoseTracker({ onRecording }: Props) {
       knee: aboveKnee === 'none' ? undefined : aboveKnee,
     }
     L.recStart = video.currentTime
+    // dev: also record the camera video, saved with the session
+    const mime = videoMime()
+    const src = sourceRef.current
+    L.camRec = import.meta.env.DEV && src.kind === 'webcam' && mime ? new StreamRecorder(src.stream, mime) : null
     L.recording = true
     setRecSeconds(0)
     setRecording(true)
@@ -258,6 +289,12 @@ export default function PoseTracker({ onRecording }: Props) {
     let stopped = false
     let handle = 0
     const useRVFC = 'requestVideoFrameCallback' in video
+    // Live camera: copy each frame, run the model on that copy and draw the copy with its
+    // dots, so the dots sit exactly on what the model saw (on top of the still-running
+    // <video> they would trail fast-moving feet by the model's processing time).
+    const live = source.kind === 'webcam'
+    const frame = document.createElement('canvas')
+    const frameCtx = frame.getContext('2d')!
 
     const schedule = () => {
       if (stopped) return
@@ -334,10 +371,20 @@ export default function PoseTracker({ onRecording }: Props) {
       // timestamps must strictly increase (MediaPipe VIDEO mode)
       const ts = Math.max(performance.now(), L.lastTs + 1)
       L.lastTs = ts
-      const result = await estimator.estimate(video, ts)
+      let src: FrameSource = video
+      if (live) {
+        if (frame.width !== video.videoWidth || frame.height !== video.videoHeight) {
+          frame.width = video.videoWidth
+          frame.height = video.videoHeight
+        }
+        frameCtx.drawImage(video, 0, 0)
+        src = frame
+      }
+      const result = await estimator.estimate(src, ts)
       if (stopped || L.analyzing) return
 
       ctx.clearRect(0, 0, canvas.width, canvas.height)
+      if (live) ctx.drawImage(frame, 0, 0)
       const raw = result?.img
       const rawWorld = result?.world
       let world: Point[] | null = null
