@@ -7,15 +7,15 @@ export type CoachAvatarHandle = {
   speak(text: string): Promise<void>;
 };
 
-/** Placeholder lines for tapping the coach, until the live coach supplies its own. */
+/** Placeholder lines for tapping Melissa, until the live coach supplies its own. */
 const TAP_LINES = [
-  "Hi, I'm your Lockstep coach. We'll take this one step at a time, together.",
+  "Hi, I'm Melissa, your Lockstep coach. We'll take this one step at a time, together.",
   "There's no rush. A steady, comfortable pace is exactly right.",
   'If anything feels sore or unsteady, stop and rest. That always comes first.',
   "Every step counts. I'm glad you're here.",
 ];
 
-// Sockie: the socket from the Lockstep logo on a long pylon, in a red trainer.
+// Melissa, the coach: the socket from the Lockstep logo on a long pylon, in a red trainer.
 // Drawn with the ground at y = 90; see src/avatar/rig.ts for how the parts move.
 const SHAPE: RigShape = { hands: { l: [-88, -59], r: [88, -59] }, shoulder: 34, shoulderY: -65, shadow: 66 };
 const SOCKET =
@@ -187,7 +187,7 @@ export function CoachAvatar({ ref }: { ref?: Ref<CoachAvatarHandle> }) {
       <button
         type="button"
         onClick={() => void speak(TAP_LINES[taps.current++ % TAP_LINES.length])}
-        aria-label="Hear from the coach"
+        aria-label="Hear from Melissa, your coach"
         className="absolute inset-0 cursor-pointer rounded-3xl focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-tide"
       />
 
@@ -197,7 +197,7 @@ export function CoachAvatar({ ref }: { ref?: Ref<CoachAvatarHandle> }) {
           caption ? 'text-ink opacity-100' : greeted ? 'opacity-0' : 'text-ink-soft opacity-100'
         }`}
       >
-        {caption ?? (greeted ? '' : 'Tap the coach to say hello')}
+        {caption ?? (greeted ? '' : 'Tap Melissa to say hello')}
       </p>
       {problem ? (
         <p role="status" className="pointer-events-none absolute bottom-3 left-4 right-4 text-xs text-ink-soft">
