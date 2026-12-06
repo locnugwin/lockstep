@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
+import { useCharacter } from '@/avatar/characters';
 import { BackButton } from '@/components/BackButton';
 import { CoachAvatar, type CoachAvatarHandle } from '@/components/CoachAvatar';
 import { DevSettings } from '@/components/DevSettings';
@@ -63,8 +64,10 @@ export default function LiveDemoPage() {
   }, []);
 
   // ---------- the coach's voice ----------
-  // Melissa (the avatar) says each line through ElevenLabs with her mouth moving to it; when
-  // that can't be done the speaker below takes over (browser voice, else captions at reading pace).
+  // The avatar (Melissa, unless another is picked in the developer settings) says each line
+  // through ElevenLabs with its mouth moving to it; when that can't be done the speaker below
+  // takes over (browser voice, else captions at reading pace).
+  const character = useCharacter();
   const coach = useRef<CoachAvatarHandle>(null);
   const speaker = useRef<Speaker>(silentSpeaker());
   const [voice, setVoice] = useState<Speaker['engine']>('none');
@@ -311,7 +314,7 @@ export default function LiveDemoPage() {
             </div>
             <div className="flex items-center gap-3">
               <div>
-                <p className="font-semibold">Melissa</p>
+                <p className="font-semibold">{character.name}</p>
                 <p className="text-sm text-ink-soft">Your walking coach</p>
               </div>
               <StagePill stage={stage} />
@@ -401,8 +404,8 @@ export default function LiveDemoPage() {
         </Panel>
       </main>
 
-      {/* voice tuning: press "s" */}
-      <DevSettings onSpeak={(text) => void coach.current?.speak(text)} />
+      {/* avatar picker and voice tuning: press "s" */}
+      <DevSettings onSpeak={(text) => void coach.current?.speak(text)} onMove={(move) => coach.current?.perform(move)} />
     </div>
   );
 }
