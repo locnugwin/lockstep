@@ -4,6 +4,7 @@ import LandingPage from '@/pages/LandingPage';
 import VideoAssessPage from '@/pages/VideoAssessPage';
 import VideoReviewPage from '@/pages/VideoReviewPage';
 import TrackingLabPage from '@/pages/TrackingLabPage';
+import DebriefPage from '@/pages/DebriefPage';
 
 export default function App() {
   return (
@@ -11,6 +12,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<LandingPage />} />
         <Route path="/live" element={<LiveDemoPage />} />
+        <Route path="/live/debrief/:sessionId" element={<DebriefPage />} />
         <Route path="/assess" element={<VideoAssessPage />} />
         <Route path="/assess/review" element={<VideoReviewPage />} />
         <Route path="/lab" element={<TrackingLabPage />} />

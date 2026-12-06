@@ -26,6 +26,8 @@ dist-ssr
 .mastra
 # large ONNX models (npm run models)
 public/models/
+# recorded tracking sessions (dev server, tracking lab)
+debug-sessions/
 
 # local Mastra databases
 *.db
@@ -33,3 +35,7 @@ public/models/
 *.db-wal
 *.duckdb
 *.duckdb.wal
+
+# native tracker's Python environment (tools/native-track/setup.sh)
+tools/native-track/.venv/
+__pycache__/

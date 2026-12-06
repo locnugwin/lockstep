@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Grid, OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
-import { LEG, LM, kneeFlexion, type Point, type Recording, type Side } from '@/pose/landmarks'
+import { LEG, LM, kneeFlexion, type Recording, type Side } from '@/pose/landmarks'
+import { toSceneFrames, type SceneFrame } from '@/pose/sceneFrames'
+import { gaitMetrics, type GaitResult } from '@/pose/gaitMetrics'
+import { BodyRig, HIGHLIGHT, LASER, loadBodyMesh, type BodyMesh, type BodyStyle, type ProstheticLevel, type RigHandle } from './bodyRig'
 
 
 // ---------------------------------------------------------------------------
@@ -12,10 +15,13 @@ class PlaybackClock {
   t = 0
   playing = true
   speed = 1
+  /** the stretch that plays and loops (the walk itself, or the whole recording) */
+  from = 0
+  to = Infinity
   advance(dt: number, duration: number) {
     if (!this.playing || duration <= 0) return
     this.t += dt * this.speed
-    if (this.t > duration) this.t = 0 // loop
+    if (this.t > Math.min(duration, this.to) || this.t < this.from) this.t = this.from // loop
   }
   seek(t: number) {
     this.t = t
@@ -27,19 +33,57 @@ class PlaybackClock {
   setSpeed(v: number) {
     this.speed = v
   }
+  setRange(from: number, to: number) {
+    this.from = from
+    this.to = to
+    if (this.t < from || this.t > to) this.t = from
+  }
+  /** loop [t0, t1] at this speed (e.g. one moment of a debrief), or back to normal speed when null */
+  focus(range: [number, number] | null, speed = 1) {
+    this.speed = speed
+    if (range) {
+      this.setRange(range[0], range[1])
+      this.t = range[0]
+    }
+    this.playing = true
+  }
+  /** play on from t */
+  playFrom(t: number) {
+    this.t = t
+    this.playing = true
+  }
   restart() {
-    this.t = 0
+    this.t = this.from
     this.playing = true
   }
 }
 
 type Prosthetic = 'none' | Side
 
-interface Props {
-  recording: Recording
+/** Camera presets: side = from the focus leg's side, front = facing the walker */
+export type ReplayView = 'angle' | 'side' | 'front'
+
+/** Drive the replay from outside (e.g. the debrief): loop a moment, show a leg, frame it. */
+export interface ReplayFocus {
+  t0: number
+  t1: number
+  /** playback speed while looping (default 0.5: slow motion) */
+  speed?: number
+  /** leg to highlight */
+  side?: Side | null
+  view?: ReplayView
 }
 
-export default function LegReplay3D({ recording }: Props) {
+interface Props {
+  recording: Recording
+  focus?: ReplayFocus | null
+  /** no tool options (prosthetic side, ghosts, ...): for embedding outside the lab */
+  compact?: boolean
+  /** height of the 3D view (Tailwind class) */
+  heightClass?: string
+}
+
+export default function LegReplay3D({ recording, focus = null, compact = false, heightClass = 'h-[520px]' }: Props) {
   const [clock] = useState(() => new PlaybackClock())
   const [prosthetic, setProsthetic] = useState<Prosthetic>(recording.prostheticSide ?? 'none')
   const [prevRec, setPrevRec] = useState(recording)
@@ -47,33 +91,88 @@ export default function LegReplay3D({ recording }: Props) {
     setPrevRec(recording)
     setProsthetic(recording.prostheticSide ?? 'none')
   }
-  const [ghosts, setGhosts] = useState(true)
+  const [ghosts, setGhosts] = useState(false)
   const [trails, setTrails] = useState(true)
   const [travel, setTravel] = useState(false)
+  const [walkOnly, setWalkOnly] = useState(true)
+  const [raw, setRaw] = useState(false)
+  const [style, setStyle] = useState<BodyStyle>('laser')
+  const [mesh, setMesh] = useState<BodyMesh | null>(null)
+  const [meshError, setMeshError] = useState<string | null>(null)
+  useEffect(() => {
+    loadBodyMesh().then(setMesh, (e: unknown) => setMeshError(String(e)))
+  }, [])
+  const side = prosthetic === 'none' ? null : prosthetic
+  const gait = useMemo(() => gaitMetrics(recording, side), [recording, side])
+  // the prosthesis drawn: above-knee when the recording says so for that side
+  const level: ProstheticLevel = recording.limb?.side === side && recording.limb?.level === 'transfemoral' ? 'above-knee' : 'below-knee'
 
   // Convert MediaPipe world coords (y down, z away) to three.js (y up) and put feet on the floor.
-  const frames = useMemo(() => toSceneFrames(recording, travel), [recording, travel])
+  const showRaw = raw && !!recording.raw?.length
+  const frames = useMemo(
+    () =>
+      showRaw
+        ? toSceneFrames({ ...recording, frames: recording.raw! }, travel, { gait, raw: true })
+        : toSceneFrames(recording, travel, { prosthetic: side, gait }),
+    [recording, travel, side, gait, showRaw],
+  )
 
-  useEffect(() => clock.restart(), [clock, recording])
+  // loop the focused moment (or the walk when there is none)
+  const f0 = focus?.t0
+  const f1 = focus?.t1
+  const fSpeed = focus?.speed
+  const focused = f0 !== undefined && f1 !== undefined
+  useEffect(() => {
+    if (f0 === undefined || f1 === undefined) clock.focus(null)
+    else clock.focus([f0, Math.max(f1, f0 + 0.2)], fSpeed ?? 0.5)
+  }, [clock, f0, f1, fSpeed])
+  useEffect(() => {
+    if (focused) return
+    // play the walk itself (from the true start, through the last pass), not the setup
+    if (walkOnly) clock.setRange(gait.start, Math.min(recording.duration, gait.end + 0.5))
+    else clock.setRange(0, Infinity)
+  }, [clock, walkOnly, gait, recording.duration, focused])
+  useEffect(() => {
+    if (!focused) clock.restart()
+  }, [clock, recording, focused])
+  const highlight = focus?.side ?? null
+  const band = focus && focus.t1 - focus.t0 < recording.duration * 0.9 ? { t0: focus.t0, t1: focus.t1 } : null
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="relative h-[520px] overflow-hidden rounded-xl border border-white/10 bg-[#030806]">
+      <div className={`relative ${heightClass} overflow-hidden rounded-xl border border-white/10 bg-[#030806]`}>
         <Canvas camera={{ position: [1.15, 0.85, 1.55], fov: 40 }} dpr={[1, 2]}>
           <color attach="background" args={['#030806']} />
           <fog attach="fog" args={['#030806', 4, 11]} />
 
-          <Scene frames={frames} clock={clock} prosthetic={prosthetic} ghosts={ghosts} trails={trails} follow={travel} />
+          <ambientLight intensity={0.55} />
+          <directionalLight position={[2, 4, 3]} intensity={1.8} />
+          <directionalLight position={[-3, 2, -2]} intensity={0.6} color="#4ade80" />
+          {mesh && (
+            <Scene
+              mesh={mesh}
+              style={style}
+              frames={frames}
+              clock={clock}
+              prosthetic={prosthetic}
+              level={level}
+              ghosts={ghosts}
+              trails={trails}
+              follow={travel}
+              highlight={highlight}
+            />
+          )}
+          {focus?.view && <CameraPreset view={focus.view} side={highlight ?? recording.prostheticSide ?? null} />}
 
           <Grid
             args={[10, 10]}
             cellSize={0.1}
-            cellThickness={0.5}
-            cellColor="#0c2016"
+            cellThickness={1}
+            cellColor="#166534"
             sectionSize={0.5}
-            sectionThickness={1}
-            sectionColor="#14532d"
-            fadeDistance={8}
+            sectionThickness={2}
+            sectionColor="#4ade80"
+            fadeDistance={10}
             infiniteGrid
           />
           <OrbitControls target={[0, 0.5, 0]} enableDamping makeDefault maxPolarAngle={Math.PI / 2 - 0.02} />
@@ -81,10 +180,35 @@ export default function LegReplay3D({ recording }: Props) {
         <div className="pointer-events-none absolute left-3 top-3 rounded-md bg-black/60 px-2 py-1 text-xs text-white/70">
           Drag to orbit · scroll to zoom · right-drag to pan
         </div>
+        <div className="absolute right-3 top-3 inline-flex overflow-hidden rounded-lg border border-white/15 bg-black/60 text-xs" role="group" aria-label="Look">
+          {(
+            [
+              ['laser', 'Laser grid'],
+              ['poly', 'Low poly'],
+            ] as const
+          ).map(([v, label], i) => (
+            <button
+              key={v}
+              className={`px-2.5 py-1 ${i ? 'border-l border-white/15' : ''} ${style === v ? 'bg-cyan-500/20 text-cyan-300' : 'text-white/70 hover:bg-white/5'}`}
+              aria-pressed={style === v}
+              onClick={() => setStyle(v)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {focus && (
+          <div className="pointer-events-none absolute right-3 top-11 rounded-md bg-black/60 px-2 py-1 text-xs text-white/80">
+            {(focus.speed ?? 0.5) < 1 ? `${focus.speed ?? 0.5}× slow motion` : 'Replay'}
+          </div>
+        )}
+        {!mesh && !meshError && <div className="absolute inset-0 grid place-items-center text-xs text-white/40">Loading body model…</div>}
+        {meshError && <div className="absolute bottom-3 left-3 text-xs text-red-400">Body model failed to load: {meshError}</div>}
       </div>
 
-      <Transport clock={clock} duration={recording.duration} />
+      {!compact && <Transport clock={clock} duration={recording.duration} />}
 
+      {!compact && (
       <div className="flex flex-wrap items-center gap-4 text-sm text-white/70">
         <label className="flex items-center gap-2">
           Prosthetic side
@@ -103,13 +227,94 @@ export default function LegReplay3D({ recording }: Props) {
         <label className="flex items-center gap-2" title="Planted feet stay put and the body travels forward over them (camera follows)">
           <input type="checkbox" checked={travel} onChange={(e) => setTravel(e.target.checked)} /> Walk forward
         </label>
+        <label
+          className="flex items-center gap-2"
+          title="Start where the walk really starts (after getting into position) and loop through the last pass"
+        >
+          <input
+            type="checkbox"
+            checked={walkOnly}
+            onChange={(e) => setWalkOnly(e.target.checked)}
+          />{' '}
+          Skip setup
+        </label>
+        <label
+          className="flex items-center gap-2"
+          title="Play the tracked 3-D as it came out of the tracker: no smoothing, fixed bones, steadied pelvis, rebuilt feet or turn animation"
+        >
+          <input type="checkbox" checked={showRaw} disabled={!recording.raw?.length} onChange={(e) => setRaw(e.target.checked)} /> Raw tracking
+        </label>
         <span className="ml-auto text-xs text-white/40">
           {recording.frames.length} frames · {recording.duration.toFixed(1)}s ·{' '}
           {(recording.frames.length / Math.max(recording.duration, 0.001)).toFixed(0)} Hz
         </span>
       </div>
+      )}
 
-      <KneeChart recording={recording} clock={clock} />
+      <KneeChart recording={recording} clock={clock} gait={gait} band={band} highlight={highlight} />
+      {!compact && <GaitNumbers gait={gait} clock={clock} />}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Gait numbers (what the coach agent gets), from clean walking stretches only
+// ---------------------------------------------------------------------------
+const GAIT_LABELS: [key: string, label: string, unit: string][] = [
+  ['cadence', 'Cadence', 'steps/min'],
+  ['walkingSpeed', 'Speed', 'm/s'],
+  ['stepLengthSI', 'Step length difference', '%'],
+  ['stanceTimeSI', 'Stance time difference', '%'],
+  ['swingTimeSI', 'Swing time difference', '%'],
+  ['prostheticStancePct', 'Time standing on prosthesis', '% of stride'],
+  ['stepTimeCV', 'Step timing variability', '%'],
+  ['trunkLeanForwardDeg', 'Forward trunk lean', '°'],
+]
+
+function GaitNumbers({ gait: g, clock }: { gait: GaitResult; clock: PlaybackClock }) {
+  const rows = GAIT_LABELS.filter(([k]) => g.values[k as keyof typeof g.values])
+  return (
+    <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 text-xs">
+      <div className="mb-2 flex items-center gap-3 text-white/50">
+        <span className="uppercase tracking-wider">Gait numbers</span>
+        <span>
+          {g.steps} clean steps from {g.start.toFixed(1)} s (setup, turns and unreliable stretches left out)
+        </span>
+      </div>
+      {g.passes.length > 0 && (
+        <div className="mb-3 flex flex-wrap gap-2">
+          {g.passes.map((p, i) => (
+            <button
+              key={p.t0}
+              className="rounded-md border border-white/10 px-2 py-1 text-left hover:bg-white/5"
+              title="Play from the start of this pass"
+              onClick={() => clock.playFrom(p.t0)}
+            >
+              <span className="text-white/80">Pass {i + 1}</span>{' '}
+              <span className="text-white/40">
+                {p.t0.toFixed(1)}–{p.t1.toFixed(1)} s · {p.strikes} steps{p.cadence ? ` · ${p.cadence}/min` : ''}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      {rows.length === 0 ? (
+        <p className="text-white/40">Not enough clean walking to measure: walk a few steps straight across the side camera.</p>
+      ) : (
+        <div className="grid grid-cols-2 gap-x-6 gap-y-1 sm:grid-cols-4">
+          {rows.map(([k, label, unit]) => {
+            const v = g.values[k as keyof typeof g.values]!
+            return (
+              <div key={k} className="flex flex-col" title={`confidence ${Math.round(v.confidence * 100)}%`}>
+                <span className="text-white/40">{label}</span>
+                <span className={v.confidence < 0.5 ? 'text-white/50' : 'text-white'}>
+                  {v.value.toFixed(k === 'walkingSpeed' ? 2 : 0)} <span className="text-white/40">{unit}</span>
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }
@@ -117,93 +322,6 @@ export default function LegReplay3D({ recording }: Props) {
 // ---------------------------------------------------------------------------
 // Data prep
 // ---------------------------------------------------------------------------
-interface SceneFrame {
-  t: number
-  p: THREE.Vector3[]
-}
-
-const FOOT = {
-  left: [LM.L_HEEL, LM.L_TOE],
-  right: [LM.R_HEEL, LM.R_TOE],
-} as const
-/** a foot must be this much lower (m) than the planted one to take over as the planted foot */
-const CONTACT_SWITCH = 0.012
-/** fastest plausible travel speed (m/s): larger jumps are tracking glitches */
-const MAX_SPEED = 3
-
-function gaussianSmooth(v: number[], sigma: number) {
-  const r = Math.ceil(sigma * 3)
-  return v.map((_, i) => {
-    let s = 0
-    let w = 0
-    for (let k = -r; k <= r; k++) {
-      const x = v[i + k]
-      if (x === undefined) continue
-      const g = Math.exp(-(k * k) / (2 * sigma * sigma))
-      s += x * g
-      w += g
-    }
-    return s / w
-  })
-}
-
-/**
- * Scene-space frames (y up). Feet are kept in contact with the floor: every frame the lowest
- * heel/toe is put on the ground (so the hips bob as in real walking, instead of the feet
- * floating). With `travel`, the planted foot is pinned in place and the body moves over it,
- * so the skeleton walks forward through space instead of on a treadmill.
- */
-function toSceneFrames(rec: Recording, travel: boolean): SceneFrame[] {
-  const conv = (pt: Point) => new THREE.Vector3(pt[0], -pt[1], -pt[2])
-  const frames = rec.frames.map((f) => ({ t: f.t, p: f.world.map(conv) }))
-  if (!frames.length) return frames
-
-  // 1. ground contact: lowest foot point on the floor (lightly smoothed against jitter)
-  const lowest = frames.map((f) => Math.min(...[...FOOT.left, ...FOOT.right].map((i) => f.p[i].y)))
-  const floor = gaussianSmooth(lowest, 1.2)
-  frames.forEach((f, i) => f.p.forEach((v) => (v.y -= floor[i])))
-  if (!travel) return frames
-
-  // 2. which foot is planted: the lower one, with hysteresis so it doesn't flicker
-  const height = (f: SceneFrame, side: Side) => Math.min(f.p[FOOT[side][0]].y, f.p[FOOT[side][1]].y)
-  let planted: Side = height(frames[0], 'left') <= height(frames[0], 'right') ? 'left' : 'right'
-  const plantedAt = frames.map((f) => {
-    const other: Side = planted === 'left' ? 'right' : 'left'
-    if (height(f, other) < height(f, planted) - CONTACT_SWITCH) planted = other
-    return planted
-  })
-
-  // 3. root motion: the body moves by however much the planted foot slid relative to the hips
-  const anchor = (f: SceneFrame, side: Side, out: THREE.Vector3) =>
-    out.addVectors(f.p[FOOT[side][0]], f.p[FOOT[side][1]]).multiplyScalar(0.5)
-  const a = new THREE.Vector3()
-  const b = new THREE.Vector3()
-  const rx = [0]
-  const rz = [0]
-  for (let i = 1; i < frames.length; i++) {
-    const side = plantedAt[i - 1]
-    anchor(frames[i - 1], side, a)
-    anchor(frames[i], side, b)
-    let dx = a.x - b.x
-    let dz = a.z - b.z
-    const max = MAX_SPEED * Math.max(1 / 60, frames[i].t - frames[i - 1].t)
-    const d = Math.hypot(dx, dz)
-    if (d > max) {
-      dx *= max / d
-      dz *= max / d
-    }
-    rx.push(rx[i - 1] + dx)
-    rz.push(rz[i - 1] + dz)
-  }
-  frames.forEach((f, i) =>
-    f.p.forEach((v) => {
-      v.x += rx[i]
-      v.z += rz[i]
-    }),
-  )
-  return frames
-}
-
 /** Interpolated landmark positions at time t, written into `out`. */
 function sample(frames: SceneFrame[], t: number, out: THREE.Vector3[]) {
   if (frames.length === 0) return out
@@ -237,20 +355,29 @@ const TRAIL_SECONDS = 1.6
 const TRAIL_SAMPLES = 80
 
 function Scene({
+  mesh,
+  style,
   frames,
   clock,
   prosthetic,
+  level,
   ghosts,
   trails,
   follow,
+  highlight = null,
 }: {
+  mesh: BodyMesh
+  style: BodyStyle
   frames: SceneFrame[]
   clock: PlaybackClock
   prosthetic: Prosthetic
+  level: ProstheticLevel
   ghosts: boolean
   trails: boolean
   /** keep the camera on the walker as it travels */
   follow: boolean
+  /** leg drawn in the highlight colour */
+  highlight?: Side | null
 }) {
   const duration = frames.length ? frames[frames.length - 1].t : 0
   const rigs = useRef<(RigHandle | null)[]>([])
@@ -314,12 +441,16 @@ function Scene({
       {Array.from({ length: GHOST_COUNT + 1 }, (_, g) => (
         <Rig
           key={g}
+          mesh={mesh}
+          style={style}
           ref={(r) => {
             rigs.current[g] = r
           }}
           ghost={g > 0}
           opacity={g === 0 ? 0.95 : 0.22 * (1 - g / (GHOST_COUNT + 1))}
           prosthetic={prosthetic}
+          level={level}
+          highlight={highlight}
         />
       ))}
       {[LASER.left, LASER.left, LASER.right, LASER.right].map((color, k) => (
@@ -361,326 +492,59 @@ function Trail({ color, faint, ref }: { color: string; faint: boolean; ref: (l: 
 }
 
 // ---------------------------------------------------------------------------
-// Laser leg rig: each leg is one smooth tube (Catmull-Rom spline through hip, knee, ankle,
-// mid-foot and toe) traced in glowing green lines, regenerated every frame so it bends and
-// stretches with the joints.
+// Camera presets: glide to a framing when it changes, then leave the user in control
 // ---------------------------------------------------------------------------
-interface RigHandle {
-  update: (p: THREE.Vector3[]) => void
-  setVisible: (v: boolean) => void
+const PRESETS: Record<ReplayView, (side: Side | null) => [number, number, number]> = {
+  angle: () => [1.15, 0.85, 1.55],
+  // scene z is minus world z, and the left leg is at world +z: view the left leg from -z
+  side: (side) => [0.2, 0.8, side === 'right' ? 3 : -3],
+  front: () => [2.7, 0.8, 0.35],
+}
+const TARGET = new THREE.Vector3(0, 0.5, 0)
+
+function CameraPreset({ view, side }: { view: ReplayView; side: Side | null }) {
+  const camera = useThree((s) => s.camera)
+  const controls = useThree((s) => s.controls) as unknown as { target: THREE.Vector3; update?: () => void } | null
+  const until = useRef(0)
+  const goal = useMemo(() => new THREE.Vector3(...PRESETS[view](side)), [view, side])
+  useEffect(() => {
+    until.current = performance.now() + 1200
+  }, [goal])
+  useFrame(() => {
+    if (performance.now() > until.current) return
+    camera.position.lerp(goal, 0.08)
+    controls?.target.lerp(TARGET, 0.08)
+    controls?.update?.()
+  })
+  return null
 }
 
-/** Laser colours for the replay (two greens so left/right stay distinguishable). */
-const LASER = { left: '#1fff66', right: '#a6ff1f' } as const
-const RADIAL = 10 // lines around each tube
-
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t
-const smooth = (a: number, b: number, x: number) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
-  return t * t * (3 - 2 * t)
-}
-/** rounded closed tip at f = 1 */
-const cap = (f: number) => Math.sqrt(Math.max(0, 1 - f ** 6))
-
-/** cross-section radii [along the reference axis, across it] at position f (0..1) along a segment */
-type Profile = (f: number) => [number, number]
-
-const THIGH: Profile = (f) => {
-  const r = lerp(0.074, 0.05, f) + 0.012 * Math.sin(Math.PI * f) * (1 - f)
-  return [r, r * 1.1]
-}
-const SHIN: Profile = (f) => {
-  const r = lerp(0.05, 0.031, f) + 0.012 * Math.sin(Math.PI * Math.min(1, f / 0.65))
-  return [r, r * 1.08]
-}
-/** prosthetic shank: socket under the knee, thin pylon, widening into the foot */
-const PYLON: Profile = (f) => {
-  let r = lerp(0.058, 0.048, Math.min(1, f / 0.3))
-  r = lerp(r, 0.013, smooth(0.28, 0.42, f))
-  r = lerp(r, 0.031, smooth(0.86, 1, f))
-  return [r, r]
-}
-const MIDFOOT: Profile = (f) => [lerp(0.031, 0.042, f), lerp(0.033, 0.025, f)]
-const FOREFOOT: Profile = (f) => {
-  const c = cap(f)
-  return [lerp(0.042, 0.032, f) * c, lerp(0.025, 0.014, f) * c]
-}
-const HEEL: Profile = (f) => {
-  const c = cap(f)
-  return [0.03 * c, lerp(0.032, 0.024, f) * c]
-}
-const PELVIS: Profile = (f) => {
-  const c = Math.sqrt(Math.max(0, 1 - (2 * f - 1) ** 6))
-  const r = (0.045 + 0.012 * Math.sin(Math.PI * f)) * c
-  return [r * 1.1, r * 0.75]
-}
-const SPINE: Profile = (f) => {
-  const r = lerp(0.032, 0.024, f) * cap(f)
-  return [r, r * 0.8]
-}
-
-const C = new THREE.Vector3()
-const T = new THREE.Vector3()
-const A = new THREE.Vector3()
-const B = new THREE.Vector3()
-
-/** A tube along a spline, drawn as lines (strands + rings) with a faint additive fill. */
-class LaserTube {
-  readonly group = new THREE.Group()
-  private readonly pos: THREE.BufferAttribute
-  private readonly rings: { seg: number; f: number }[] = []
-  private readonly curve = new THREE.CatmullRomCurve3([], false, 'centripetal')
-  private readonly lastA = new THREE.Vector3(1, 0, 0)
-  private readonly geos: THREE.BufferGeometry[] = []
-  private readonly mats: THREE.Material[] = []
-
-  private readonly profiles: Profile[]
-
-  constructor(samples: number[], profiles: Profile[], color: string, opacity: number, ghost: boolean) {
-    this.profiles = profiles
-    samples.forEach((n, seg) => {
-      for (let s = 0; s < n; s++) this.rings.push({ seg, f: s / n })
-    })
-    this.rings.push({ seg: samples.length - 1, f: 1 })
-    const R = this.rings.length
-    this.pos = new THREE.BufferAttribute(new Float32Array(R * RADIAL * 3), 3)
-    this.pos.setUsage(THREE.DynamicDrawUsage)
-
-    // strands along the tube, plus a ring every other cross-section
-    const li: number[] = []
-    for (let i = 0; i < R; i++)
-      for (let j = 0; j < RADIAL; j++) {
-        const v = i * RADIAL + j
-        if (i < R - 1) li.push(v, v + RADIAL)
-        if (i % 3 === 0 || i === R - 1) li.push(v, i * RADIAL + ((j + 1) % RADIAL))
-      }
-    const lineGeo = new THREE.BufferGeometry()
-    lineGeo.setAttribute('position', this.pos)
-    lineGeo.setIndex(li)
-    const lineMat = new THREE.LineBasicMaterial({
-      color,
-      transparent: true,
-      opacity: opacity * 0.6,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    })
-    const lines = new THREE.LineSegments(lineGeo, lineMat)
-    lines.frustumCulled = false
-    this.group.add(lines)
-    this.geos.push(lineGeo)
-    this.mats.push(lineMat)
-
-    if (!ghost) {
-      const tri: number[] = []
-      for (let i = 0; i < R - 1; i++)
-        for (let j = 0; j < RADIAL; j++) {
-          const a = i * RADIAL + j
-          const b = i * RADIAL + ((j + 1) % RADIAL)
-          tri.push(a, a + RADIAL, b, b, a + RADIAL, b + RADIAL)
-        }
-      const skinGeo = new THREE.BufferGeometry()
-      skinGeo.setAttribute('position', this.pos)
-      skinGeo.setIndex(tri)
-      const skinMat = new THREE.MeshBasicMaterial({
-        color,
-        transparent: true,
-        opacity: 0.045,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-      })
-      const skin = new THREE.Mesh(skinGeo, skinMat)
-      skin.frustumCulled = false
-      this.group.add(skin)
-      this.geos.push(skinGeo)
-      this.mats.push(skinMat)
-    }
-  }
-
-  /**
-   * @param ctrl spline control points (profiles.length + 1 of them)
-   * @param ref  direction the first cross-section radius follows (keeps strands from twisting)
-   */
-  update(ctrl: THREE.Vector3[], ref: THREE.Vector3) {
-    const pts = this.curve.points
-    while (pts.length < ctrl.length) pts.push(new THREE.Vector3())
-    for (let i = 0; i < ctrl.length; i++) {
-      if (!Number.isFinite(ctrl[i].x + ctrl[i].y + ctrl[i].z)) {
-        this.group.visible = false
-        return
-      }
-      pts[i].copy(ctrl[i])
-      // coincident points break the centripetal parameterisation
-      if (i > 0 && pts[i].distanceToSquared(pts[i - 1]) < 1e-8) pts[i].y -= 1e-3
-    }
-    this.group.visible = true
-    const nSeg = ctrl.length - 1
-    const arr = this.pos.array as Float32Array
-    this.rings.forEach(({ seg, f }, i) => {
-      const t = Math.min(1, (seg + f) / nSeg)
-      this.curve.getPoint(t, C)
-      this.curve.getTangent(t, T)
-      A.copy(ref).addScaledVector(T, -ref.dot(T))
-      if (A.lengthSq() < 1e-6) A.copy(this.lastA)
-      A.normalize()
-      this.lastA.copy(A)
-      B.crossVectors(T, A).normalize()
-      const [ra, rb] = this.profiles[seg](f)
-      for (let j = 0; j < RADIAL; j++) {
-        const th = (j / RADIAL) * Math.PI * 2
-        const ca = Math.cos(th) * ra
-        const sb = Math.sin(th) * rb
-        const o = (i * RADIAL + j) * 3
-        arr[o] = C.x + A.x * ca + B.x * sb
-        arr[o + 1] = C.y + A.y * ca + B.y * sb
-        arr[o + 2] = C.z + A.z * ca + B.z * sb
-      }
-    })
-    this.pos.needsUpdate = true
-  }
-
-  dispose() {
-    this.geos.forEach((g) => g.dispose())
-    this.mats.forEach((m) => m.dispose())
-  }
-}
-
-let glowTexture: THREE.Texture | null = null
-/** soft round sprite for the joint nodes */
-function glow() {
-  if (glowTexture) return glowTexture
-  const c = document.createElement('canvas')
-  c.width = c.height = 64
-  const g = c.getContext('2d')!
-  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32)
-  grad.addColorStop(0, 'rgba(255,255,255,1)')
-  grad.addColorStop(0.25, 'rgba(255,255,255,0.8)')
-  grad.addColorStop(1, 'rgba(255,255,255,0)')
-  g.fillStyle = grad
-  g.fillRect(0, 0, 64, 64)
-  glowTexture = new THREE.CanvasTexture(c)
-  return glowTexture
-}
-
-const JOINTS = ['hip', 'knee', 'ankle'] as const
-const X_AXIS = new THREE.Vector3(1, 0, 0)
-const Y_AXIS = new THREE.Vector3(0, 1, 0)
-const lat = new THREE.Vector3()
-const fwd = new THREE.Vector3()
-const hipMid = new THREE.Vector3()
-const shMid = new THREE.Vector3()
-const midfoot = new THREE.Vector3()
-const heelPt = new THREE.Vector3()
-const pelvisA = new THREE.Vector3()
-const pelvisB = new THREE.Vector3()
-const spineTop = new THREE.Vector3()
-
-class LaserRig implements RigHandle {
-  readonly group = new THREE.Group()
-  private readonly legs: Record<Side, { main: LaserTube; heel: LaserTube }>
-  private readonly pelvis: LaserTube
-  private readonly spine: LaserTube
-  private readonly joints: THREE.Points | null = null
-  private readonly jointPos: THREE.BufferAttribute | null = null
-
-  constructor(ghost: boolean, opacity: number, prosthetic: Prosthetic) {
-    const tube = (samples: number[], profiles: Profile[], color: string) => {
-      const t = new LaserTube(samples, profiles, color, opacity, ghost)
-      this.group.add(t.group)
-      return t
-    }
-    const leg = (side: Side) => ({
-      main: tube([14, 14, 5, 6], [THIGH, prosthetic === side ? PYLON : SHIN, MIDFOOT, FOREFOOT], LASER[side]),
-      heel: tube([5], [HEEL], LASER[side]),
-    })
-    this.legs = { left: leg('left'), right: leg('right') }
-    this.pelvis = tube([12], [PELVIS], '#3dd68c')
-    this.spine = tube([8], [SPINE], '#3dd68c')
-
-    if (!ghost) {
-      this.jointPos = new THREE.BufferAttribute(new Float32Array(6 * 3), 3)
-      const g = new THREE.BufferGeometry()
-      g.setAttribute('position', this.jointPos)
-      this.joints = new THREE.Points(
-        g,
-        new THREE.PointsMaterial({
-          color: '#eafff2',
-          size: 0.05,
-          map: glow(),
-          transparent: true,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        }),
-      )
-      this.joints.frustumCulled = false
-      this.group.add(this.joints)
-    }
-  }
-
-  setVisible(v: boolean) {
-    this.group.visible = v
-  }
-
-  update(p: THREE.Vector3[]) {
-    // body axes: lateral (left hip -> right hip) and forward
-    lat.subVectors(p[LM.R_HIP], p[LM.L_HIP])
-    if (lat.lengthSq() < 1e-8) lat.copy(X_AXIS)
-    lat.normalize()
-    fwd.crossVectors(lat, Y_AXIS)
-    if (fwd.lengthSq() < 1e-6) fwd.copy(X_AXIS)
-    fwd.normalize()
-    hipMid.addVectors(p[LM.L_HIP], p[LM.R_HIP]).multiplyScalar(0.5)
-    shMid.addVectors(p[LM.L_SHOULDER], p[LM.R_SHOULDER]).multiplyScalar(0.5)
-
-    // pelvis: hip to hip, a little wider so the hip joints sit inside it
-    pelvisA.lerpVectors(p[LM.L_HIP], p[LM.R_HIP], -0.1)
-    pelvisB.lerpVectors(p[LM.L_HIP], p[LM.R_HIP], 1.1)
-    this.pelvis.update([pelvisA, pelvisB], Y_AXIS)
-    // short spine stub, 35% of the way to the shoulders, for context
-    spineTop.lerpVectors(hipMid, shMid, 0.35)
-    this.spine.update([hipMid, spineTop], lat)
-
-    let k = 0
-    for (const side of ['left', 'right'] as const) {
-      const l = LEG[side]
-      // mid-foot: 45% from heel to toe, slightly raised, so the foot arches down from the ankle
-      midfoot.lerpVectors(p[l.heel], p[l.toe], 0.45)
-      midfoot.y += 0.015
-      this.legs[side].main.update([p[l.hip], p[l.knee], p[l.ankle], midfoot, p[l.toe]], lat)
-      heelPt.copy(p[l.heel])
-      heelPt.y += 0.012
-      this.legs[side].heel.update([p[l.ankle], heelPt], lat)
-      if (this.jointPos) for (const j of JOINTS) this.jointPos.setXYZ(k++, p[l[j]].x, p[l[j]].y, p[l[j]].z)
-    }
-    if (this.jointPos) this.jointPos.needsUpdate = true
-  }
-
-  dispose() {
-    this.pelvis.dispose()
-    this.spine.dispose()
-    for (const s of ['left', 'right'] as const) {
-      this.legs[s].main.dispose()
-      this.legs[s].heel.dispose()
-    }
-    if (this.joints) {
-      this.joints.geometry.dispose()
-      ;(this.joints.material as THREE.Material).dispose()
-    }
-  }
-}
+/** colour of turnarounds on the knee chart */
+const TURN_COLOR = '#ffb020'
 
 function Rig({
+  mesh,
+  style,
   ghost,
   opacity,
   prosthetic,
+  level,
+  highlight = null,
   ref,
 }: {
+  mesh: BodyMesh
+  style: BodyStyle
   ghost: boolean
   opacity: number
   prosthetic: Prosthetic
+  level: ProstheticLevel
+  highlight?: Side | null
   ref: (r: RigHandle | null) => void
 }) {
-  const rig = useMemo(() => new LaserRig(ghost, opacity, prosthetic), [ghost, opacity, prosthetic])
+  const rig = useMemo(
+    () => new BodyRig(mesh, style, { ghost, opacity, prosthetic: prosthetic === 'none' ? null : prosthetic, level, highlight }),
+    [mesh, style, ghost, opacity, prosthetic, level, highlight],
+  )
   useEffect(() => () => rig.dispose(), [rig])
   useEffect(() => {
     ref(rig)
@@ -750,11 +614,24 @@ function Transport({ clock, duration }: { clock: PlaybackClock; duration: number
 // ---------------------------------------------------------------------------
 // Knee flexion over time, with a live playhead
 // ---------------------------------------------------------------------------
-function KneeChart({ recording, clock }: { recording: Recording; clock: PlaybackClock }) {
+function KneeChart({
+  recording,
+  clock,
+  gait,
+  band = null,
+  highlight = null,
+}: {
+  recording: Recording
+  clock: PlaybackClock
+  gait: GaitResult
+  /** shade this stretch (s) */
+  band?: { t0: number; t1: number } | null
+  highlight?: Side | null
+}) {
   const W = 1000
   const H = 160
   const PAD = 28
-  const { paths, maxY } = useMemo(() => {
+  const { paths, maxY, unsure } = useMemo(() => {
     const series = (['left', 'right'] as const).map((side) =>
       recording.frames.map((f) => [f.t, kneeFlexion(f.world, side)] as const),
     )
@@ -767,9 +644,19 @@ function KneeChart({ recording, clock }: { recording: Recording; clock: Playback
         .map(([t, v], i) => `${i ? 'L' : 'M'}${x(t).toFixed(1)},${y(v).toFixed(1)}`)
         .join(''),
     )
-    return { paths, maxY }
+    // stretches where one camera saw the walker face-on: angles there are unreliable
+    const unsure: [number, number][] = []
+    recording.frames.forEach((f, i) => {
+      if (!f.lowConfidence) return
+      const last = unsure[unsure.length - 1]
+      const prev = recording.frames[i - 1]
+      if (last && prev?.lowConfidence) last[1] = x(f.t)
+      else unsure.push([x(f.t), x(f.t)])
+    })
+    return { paths, maxY, unsure }
   }, [recording])
 
+  const tx = (t: number) => PAD + (t / Math.max(recording.duration, 0.001)) * (W - PAD * 2)
   const head = useRef<SVGLineElement>(null)
   useEffect(() => {
     let raf = 0
@@ -788,13 +675,38 @@ function KneeChart({ recording, clock }: { recording: Recording; clock: Playback
       <div className="mb-1 flex items-center gap-4 text-xs text-white/50">
         <span className="uppercase tracking-wider">Knee flexion (°)</span>
         <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full" style={{ background: LASER.left }} /> Left
+          <span className="h-2 w-2 rounded-full" style={{ background: highlight === 'left' ? HIGHLIGHT : LASER.left }} /> Left
         </span>
         <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full" style={{ background: LASER.right }} /> Right
+          <span className="h-2 w-2 rounded-full" style={{ background: highlight === 'right' ? HIGHLIGHT : LASER.right }} /> Right
         </span>
+        {unsure.length > 0 && (
+          <span className="flex items-center gap-1" title="Your legs were partly out of frame, or one camera saw you face-on or turning: knee angles here can't be measured reliably">
+            <span className="h-2 w-3 rounded-sm bg-white/15" /> Unreliable (turning, or legs cut off)
+          </span>
+        )}
+        {gait.turns.length > 0 && (
+          <span className="flex items-center gap-1" title="Turnarounds: animated in the 3D, left out of the gait numbers">
+            <span className="h-2 w-3 rounded-sm" style={{ background: `${TURN_COLOR}55` }} /> Turn
+          </span>
+        )}
+        {gait.start > 0.05 && (
+          <span className="flex items-center gap-1" title="Before the walk really starts (camera set-up, getting into position)">
+            <span className="h-2 w-3 rounded-sm border-l-2 border-dashed border-green-400 bg-black/60" /> Setup, before the start
+          </span>
+        )}
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="h-40 w-full" preserveAspectRatio="none">
+        {gait.start > 0.05 && <rect x={PAD} width={tx(gait.start) - PAD} y={PAD / 2} height={H - PAD} fill="rgba(0,0,0,0.45)" />}
+        {unsure.map(([a, b]) => (
+          <rect key={a} x={a} width={Math.max(2, b - a)} y={PAD / 2} height={H - PAD} fill="rgba(255,255,255,0.07)" />
+        ))}
+        {gait.turns.map((tr) => (
+          <rect key={tr.t0} x={tx(tr.t0)} width={tx(tr.t1) - tx(tr.t0)} y={PAD / 2} height={H - PAD} fill={`${TURN_COLOR}22`} />
+        ))}
+        {gait.start > 0.05 && (
+          <line x1={tx(gait.start)} x2={tx(gait.start)} y1={PAD / 2} y2={H - PAD / 2} stroke="#4ade80" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" />
+        )}
         {[0, 0.5, 1].map((f) => {
           const y = H - PAD - f * (H - PAD * 2)
           return (
@@ -806,8 +718,18 @@ function KneeChart({ recording, clock }: { recording: Recording; clock: Playback
             </g>
           )
         })}
-        <path d={paths[0]} fill="none" stroke={LASER.left} strokeWidth={2} vectorEffect="non-scaling-stroke" />
-        <path d={paths[1]} fill="none" stroke={LASER.right} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+        {band && (
+          <rect
+            x={tx(band.t0)}
+            width={Math.max(2, tx(band.t1) - tx(band.t0))}
+            y={PAD / 2}
+            height={H - PAD}
+            fill={HIGHLIGHT}
+            fillOpacity={0.14}
+          />
+        )}
+        <path d={paths[0]} fill="none" stroke={highlight === 'left' ? HIGHLIGHT : LASER.left} strokeWidth={2} vectorEffect="non-scaling-stroke" />
+        <path d={paths[1]} fill="none" stroke={highlight === 'right' ? HIGHLIGHT : LASER.right} strokeWidth={2} vectorEffect="non-scaling-stroke" />
         <line ref={head} y1={PAD / 2} y2={H - PAD / 2} stroke="white" strokeOpacity={0.6} vectorEffect="non-scaling-stroke" />
       </svg>
     </div>

@@ -5,6 +5,8 @@ import { createVoice } from '@/avatar/voice';
 export type CoachAvatarHandle = {
   /** say a line out loud (ElevenLabs), with the avatar's mouth and hands moving to it */
   speak(text: string): Promise<void>;
+  /** cut off whatever is being said */
+  stop(): void;
 };
 
 /** Placeholder lines for tapping Melissa, until the live coach supplies its own. */
@@ -32,7 +34,13 @@ function layout(width: number, height: number) {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function CoachAvatar({ ref }: { ref?: Ref<CoachAvatarHandle> }) {
+type CoachAvatarProps = {
+  ref?: Ref<CoachAvatarHandle>;
+  /** speaks a line some other way when ElevenLabs can't (e.g. the browser's own voice); the avatar mouths along */
+  fallback?: (text: string) => Promise<void>;
+};
+
+export function CoachAvatar({ ref, fallback }: CoachAvatarProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<SVGGElement>(null);
   const rigRef = useRef<AvatarRig | null>(null);
@@ -122,7 +130,8 @@ export function CoachAvatar({ ref }: { ref?: Ref<CoachAvatarHandle> }) {
         setProblem(err instanceof Error ? err.message : String(err));
         const ms = 900 + text.length * 55;
         rig.mime(ms);
-        await sleep(ms);
+        await (fallback ? fallback(text) : sleep(ms));
+        if (turn.current !== mine) return;
         finished = true;
       }
       if (turn.current !== mine) return;
@@ -132,13 +141,23 @@ export function CoachAvatar({ ref }: { ref?: Ref<CoachAvatarHandle> }) {
         rig.smile(1100);
         rig.bounce(1);
       }
-      await sleep(2500);
-      if (turn.current === mine) setCaption(null);
+      // resolve once the line has been said; its caption lingers a little longer
+      setTimeout(() => {
+        if (turn.current === mine) setCaption(null);
+      }, 2500);
     },
-    [voice],
+    [voice, fallback],
   );
 
-  useImperativeHandle(ref, () => ({ speak }), [speak]);
+  const stop = useCallback(() => {
+    turn.current++;
+    voice.stop();
+    busy.current = false;
+    if (rigRef.current) rigRef.current.speaking = false;
+    setCaption(null);
+  }, [voice]);
+
+  useImperativeHandle(ref, () => ({ speak, stop }), [speak, stop]);
 
   function follow(e: PointerEvent<HTMLDivElement>) {
     const box = e.currentTarget.getBoundingClientRect();

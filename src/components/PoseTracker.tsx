@@ -1,13 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { drawPose as draw } from '@/pose/drawPose'
-import { usePoseEstimator, type PoseModel } from '@/pose/usePoseLandmarker'
+import { usePoseEstimator, type FrameSource, type PoseModel } from '@/pose/usePoseLandmarker'
 import { analyzeVideo } from '@/pose/analyzeVideo'
 import type { CleanupStats, RawFrame } from '@/pose/cleanup'
 import { buildRecording } from '@/pose/recording'
-import { LandmarkSmoother } from '@/pose/oneEuro'
+import { StreamRecorder, round4, saveDebug, sessionName, videoMime } from '@/pose/debugSession'
+import { LandmarkSmoother, LiveSmoother } from '@/pose/oneEuro'
 import { SpikeGuard } from '@/pose/spikeGuard'
 import { LEG, SIDE_COLORS, kneeFlexion, type Point, type Recording } from '@/pose/landmarks'
 import { DEFAULT_TAPE, TapeTracker, type MarkerHit, type TapedLegs, type TapeSettings } from '@/pose/tapeMarkers'
+import { LivePoseFeed } from '@/pose/liveLift'
+
+// three.js is heavy: only loaded once the live 3D view is shown
+const LiveBody3D = lazy(() => import('./LiveBody3D'))
 
 const MAX_RECORD_SECONDS = 120
 
@@ -25,6 +30,8 @@ interface Readout {
 
 interface Props {
   onRecording: (rec: Recording) => void
+  /** dev server: the session folder the recording was saved to, once its video is written */
+  onSaved?: (session: string) => void
 }
 
 const ANALYSIS_FPS = 30
@@ -38,7 +45,7 @@ interface Analysis {
 
 const toPoints = (f: RawFrame): Point[] => f.world!.map((p) => [p.x, p.y, p.z, p.visibility] as Point)
 
-export default function PoseTracker({ onRecording }: Props) {
+export default function PoseTracker({ onRecording, onSaved }: Props) {
   const [poseModel, setPoseModel] = useState<PoseModel>('rtmpose')
   const model = usePoseEstimator(poseModel)
   const [analysis, setAnalysis] = useState<Analysis | null>(null)
@@ -60,9 +67,14 @@ export default function PoseTracker({ onRecording }: Props) {
   const [playbackRate, setPlaybackRate] = useState(1)
   const [readout, setReadout] = useState<Readout | null>(null)
   const [camError, setCamError] = useState<string | null>(null)
-  const [tape, setTape] = useState<TapeSettings>(DEFAULT_TAPE)
+  // tape markers are off and hidden: the pose model is accurate enough without them
+  // (the code stays, in case a study wants physical markers again)
+  const [tape, setTape] = useState<TapeSettings>({ ...DEFAULT_TAPE, enabled: false })
   /** leg with an above-knee prosthesis: its knee is moved to the prosthesis' mechanical joint */
   const [aboveKnee, setAboveKnee] = useState<'none' | 'left' | 'right'>('none')
+  /** show the walker in 3D while tracking (fed through `feed`, no re-render per frame) */
+  const [live3d, setLive3d] = useState(true)
+  const [feed] = useState(() => new LivePoseFeed())
   const tapeRef = useRef(tape)
   useEffect(() => {
     tapeRef.current = tape
@@ -74,6 +86,8 @@ export default function PoseTracker({ onRecording }: Props) {
     /** raw (spike-guarded, unsmoothed) frames of the current webcam recording */
     frames: [] as RawFrame[],
     recMeta: { aspect: 16 / 9, lifted: false, knee: undefined as 'left' | 'right' | undefined },
+    /** dev: camera video being recorded alongside the tracking */
+    camRec: null as StreamRecorder | null,
     recStart: 0,
     recording: false,
     fpsCount: 0,
@@ -82,7 +96,7 @@ export default function PoseTracker({ onRecording }: Props) {
     lastReadout: 0,
     // One Euro: minCutoff suppresses jitter at rest, beta lets fast leg swing through
     // with little lag. Image coords are normalised (0..1), world coords are metres.
-    imgSmoother: new LandmarkSmoother(1.0, 8),
+    imgSmoother: new LiveSmoother(),
     worldSmoother: new LandmarkSmoother(1.0, 2),
     spikeGuard: new SpikeGuard(),
     tape: null as TapeTracker | null,
@@ -133,6 +147,7 @@ export default function PoseTracker({ onRecording }: Props) {
     loop.current.imgSmoother.reset()
     loop.current.worldSmoother.reset()
     loop.current.spikeGuard.reset()
+    feed.clear()
     loop.current.tape?.reset()
     loop.current.abort?.abort()
     setAnalysis(null)
@@ -149,7 +164,7 @@ export default function PoseTracker({ onRecording }: Props) {
       video.removeAttribute('src')
       video.load()
     }
-  }, [source])
+  }, [source, feed])
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.playbackRate = playbackRate
@@ -165,13 +180,35 @@ export default function PoseTracker({ onRecording }: Props) {
     L.frames = []
     // same clean-up as "Analyze whole clip": trims the walk-up/walk-away to the camera,
     // repairs glitches, keeps a consistent facing through turns
-    const { recording: rec } = buildRecording(frames, {
+    const { recording: rec, clean } = buildRecording(frames, {
       aspect: L.recMeta.aspect,
       lifted: L.recMeta.lifted,
       limb: L.recMeta.knee && { side: L.recMeta.knee, level: 'transfemoral' },
     })
     if (rec) onRecording(rec)
-  }, [onRecording])
+    // dev server: keep the session (video + tracking + 3D) in debug-sessions/ for inspection
+    const camRec = L.camRec
+    L.camRec = null
+    if (import.meta.env.DEV) {
+      const session = sessionName()
+      const data = {
+        kind: 'single',
+        createdAt: Date.now(),
+        source: sourceRef.current.kind,
+        recStart: L.recStart,
+        aspect: L.recMeta.aspect,
+        lifted: L.recMeta.lifted,
+        prostheticKnee: L.recMeta.knee ?? null,
+        raw: frames,
+        clean,
+        recording: rec,
+      }
+      void Promise.all([
+        saveDebug(session, 'session.json', JSON.stringify(data, round4)),
+        camRec?.stop().then(({ blob, ext }) => saveDebug(session, `video.${ext}`, blob)),
+      ]).then(() => onSaved?.(session))
+    } else void camRec?.stop()
+  }, [onRecording, onSaved])
 
   const startRecording = () => {
     const video = videoRef.current
@@ -184,6 +221,10 @@ export default function PoseTracker({ onRecording }: Props) {
       knee: aboveKnee === 'none' ? undefined : aboveKnee,
     }
     L.recStart = video.currentTime
+    // dev: also record the camera video, saved with the session
+    const mime = videoMime()
+    const src = sourceRef.current
+    L.camRec = import.meta.env.DEV && src.kind === 'webcam' && mime ? new StreamRecorder(src.stream, mime) : null
     L.recording = true
     setRecSeconds(0)
     setRecording(true)
@@ -258,6 +299,12 @@ export default function PoseTracker({ onRecording }: Props) {
     let stopped = false
     let handle = 0
     const useRVFC = 'requestVideoFrameCallback' in video
+    // Live camera: copy each frame, run the model on that copy and draw the copy with its
+    // dots, so the dots sit exactly on what the model saw (on top of the still-running
+    // <video> they would trail fast-moving feet by the model's processing time).
+    const live = source.kind === 'webcam'
+    const frame = document.createElement('canvas')
+    const frameCtx = frame.getContext('2d')!
 
     const schedule = () => {
       if (stopped) return
@@ -334,10 +381,20 @@ export default function PoseTracker({ onRecording }: Props) {
       // timestamps must strictly increase (MediaPipe VIDEO mode)
       const ts = Math.max(performance.now(), L.lastTs + 1)
       L.lastTs = ts
-      const result = await estimator.estimate(video, ts)
+      let src: FrameSource = video
+      if (live) {
+        if (frame.width !== video.videoWidth || frame.height !== video.videoHeight) {
+          frame.width = video.videoWidth
+          frame.height = video.videoHeight
+        }
+        frameCtx.drawImage(video, 0, 0)
+        src = frame
+      }
+      const result = await estimator.estimate(src, ts)
       if (stopped || L.analyzing) return
 
       ctx.clearRect(0, 0, canvas.width, canvas.height)
+      if (live) ctx.drawImage(frame, 0, 0)
       const raw = result?.img
       const rawWorld = result?.world
       let world: Point[] | null = null
@@ -351,12 +408,13 @@ export default function PoseTracker({ onRecording }: Props) {
           hits = tapeTracker.detect(video, raw, settings, tSec)
           ;({ img: rawImg, world: rawW } = snapToMarkers(raw, rawWorld, hits, video.videoWidth, video.videoHeight))
         }
-        ;({ img: rawImg, world: rawW } = L.spikeGuard.apply(rawImg, rawW, video.videoWidth / video.videoHeight))
+        ;({ img: rawImg, world: rawW } = L.spikeGuard.apply(rawImg, rawW, video.videoWidth / video.videoHeight, tSec))
         const img = L.imgSmoother.apply(rawImg, tSec)
         // Tape centroids are precise measurements: draw them exactly where the tape is.
         for (const h of hits) if (h.found) img[h.idx] = { ...img[h.idx], x: rawImg[h.idx].x, y: rawImg[h.idx].y }
         world = L.worldSmoother.apply(rawW, tSec).map((p) => [p.x, p.y, p.z, p.visibility] as Point)
         draw(ctx, img, canvas.width, canvas.height)
+        feed.push('side', img, video.videoWidth / video.videoHeight, tSec)
         // Dev hook for automated evaluation of live tracking.
         if (import.meta.env.DEV) {
           const w = window as unknown as { __locstepLive?: { t: number; img: Lm[]; fps: number }[] }
@@ -372,6 +430,8 @@ export default function PoseTracker({ onRecording }: Props) {
           if (t > MAX_RECORD_SECONDS) finishRecording()
         }
       }
+
+      if (!raw) feed.push('side', null, 1, tSec)
 
       // fps + throttled readout (~8 Hz)
       L.fpsCount++
@@ -409,7 +469,7 @@ export default function PoseTracker({ onRecording }: Props) {
       else cancelAnimationFrame(handle)
       redrawRef.current = null
     }
-  }, [model, source, finishRecording])
+  }, [model, source, finishRecording, feed])
 
   // Stop camera on unmount.
   useEffect(() => () => stopSource(), [stopSource])
@@ -468,6 +528,10 @@ export default function PoseTracker({ onRecording }: Props) {
           <option value="left">Above-knee prosthesis: left</option>
           <option value="right">Above-knee prosthesis: right</option>
         </select>
+
+        <label className="flex items-center gap-1.5 text-sm text-white/70" title="Show the walker in 3D while tracking">
+          <input type="checkbox" checked={live3d} onChange={(e) => setLive3d(e.target.checked)} /> Live 3D
+        </label>
 
         {source.kind === 'file' && !recording && (
           <>
@@ -538,6 +602,12 @@ export default function PoseTracker({ onRecording }: Props) {
         </div>
       </div>
 
+      {source.kind !== 'none' && live3d && (
+        <Suspense fallback={<div className="h-[340px] animate-pulse rounded-xl bg-white/5" />}>
+          <LiveBody3D feed={feed} prosthetic={aboveKnee === 'none' ? null : aboveKnee} />
+        </Suspense>
+      )}
+
       {progress && (
         <div className="flex items-center gap-3 text-sm text-white/70">
           <div className="h-2 flex-1 overflow-hidden rounded-full bg-white/10">
@@ -573,7 +643,7 @@ export default function PoseTracker({ onRecording }: Props) {
 
       {camError && <p className="text-sm text-red-400">Camera error: {camError}</p>}
 
-      <TapePanel tape={tape} setTape={setTape} markers={readout?.markers ?? []} />
+      {SHOW_TAPE && <TapePanel tape={tape} setTape={setTape} markers={readout?.markers ?? []} />}
 
       {/* live metrics */}
       <div className="grid grid-cols-2 gap-3">
@@ -585,6 +655,7 @@ export default function PoseTracker({ onRecording }: Props) {
 }
 
 // ---------- tape markers ----------
+const SHOW_TAPE = false
 type Lm = { x: number; y: number; z: number; visibility?: number }
 
 /**

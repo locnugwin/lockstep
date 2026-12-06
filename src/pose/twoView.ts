@@ -1,5 +1,9 @@
-import { rigidBones, type Lm, type RawFrame } from './cleanup'
+import { cleanupClip, type Lm, type RawFrame } from './cleanup'
+import { refine3d } from './refine3d'
+import { clipTorso, imageLeg } from './scale'
+import { edgeTimes, flagTimes } from './recording'
 import type { Point, Recording, Side } from './landmarks'
+import type { Limb } from './limb'
 
 /**
  * True 3-D from two ordinary cameras: one SIDE view (sees forward/back + up/down) and one
@@ -10,10 +14,9 @@ import type { Point, Recording, Side } from './landmarks'
  *     right-ankle speed; the swing foot moves, the stance foot is planted, from any angle).
  *  2. Scale: each view is hip-centred and scaled per frame so the torso is 0.5 m (the same
  *     convention as the single-view lift), smoothed over time against detection noise.
- *  3. Fuse: x (forward) from the side view, z (left/right) from the front view, y (up/down)
- *     confidence-weighted from both. Axis signs come from the body itself, frame by frame
- *     (toes point forward; the left hip is on the left), so walking away from the front
- *     camera or turning round in front of the side camera doesn't mirror the skeleton.
+ *  3. Fuse in a fixed room frame: x from the side camera's horizontal, z from the front
+ *     camera's horizontal, y (up/down) confidence-weighted from both. One mirror sign for the
+ *     whole clip keeps the skeleton right-handed; turning round is a real rotation.
  *
  * Output follows MediaPipe world-landmark conventions: metres, hip-centred, y down, and the
  * subject's left at +z (matching liftToWorld), so the 3-D replay works unchanged.
@@ -127,59 +130,232 @@ export function syncViews(side: ViewTrack, front: ViewTrack, maxLagSec = 8): Syn
 /**
  * Fuse a synced side + front pair into world landmarks (one frame per side-view frame in
  * the overlap; frames missing in either view are dropped).
+ *
+ * The axes are fixed to the ROOM, not the body: x = the side camera's image horizontal,
+ * z = the front camera's image horizontal (the two cameras are at ~90°, so these are
+ * perpendicular room directions), y = vertical. Turning round is therefore a real rotation
+ * of the skeleton. The only unknown is a mirror (which way z points relative to x), decided
+ * once for the whole clip so the skeleton has the subject's left on their left.
  */
 export function fuseViews(side: ViewTrack, front: ViewTrack, offset: number): { t: number; world: Lm[] }[] {
-  const torS = rollingMedian(
-    side.frames.map((f) => (valid(f) ? torso(f.img, side.aspect) : NaN)),
-    15,
-  )
-  const torF = rollingMedian(
-    front.frames.map((f) => (valid(f) ? torso(f.img, front.aspect) : NaN)),
-    15,
-  )
-  // forward sign in the side view: toes ahead of heels (smoothed so it only flips on a real turn)
-  const fwd = rollingMedian(
-    side.frames.map((f) =>
-      valid(f) ? Math.sign(f.img[31].x + f.img[32].x - f.img[29].x - f.img[30].x) || NaN : NaN,
-    ),
-    15,
-  )
-  // left/right sign in the front view: subject's left hip on the image's right when facing camera
-  const lat = rollingMedian(
-    front.frames.map((f) => (valid(f) ? Math.sign(f.img[23].x - f.img[24].x) || NaN : NaN)),
+  // per-frame ruler, robust to the shoulders being out of frame (see clipTorso)
+  const torS = clipTorso(side.frames.map((f) => f.img), side.aspect)
+  const torF = clipTorso(front.frames.map((f) => f.img), front.aspect)
+  // which way the subject faces in the side view (+1: toward +x), for frames the front
+  // camera can't help with
+  const facing = rollingMedian(
+    side.frames.map((f) => (valid(f) ? Math.sign(f.img[31].x + f.img[32].x - f.img[29].x - f.img[30].x) || NaN : NaN)),
     15,
   )
 
-  const out: { t: number; world: Lm[] }[] = []
+  // pass 1: per frame, what each view says about each joint (y from both, x from the side,
+  // z from the front where it really sees the joint) and how much to trust it
+  type Pre = { t: number; world: Lm[]; ys: number[]; yf: number[]; ws: number[]; wf: number[]; zFront: number[]; facing: number }
+  const pre: Pre[] = []
   const t0 = Math.max(0, -offset)
   for (let i = t0; i < side.frames.length; i++) {
     const j = i + offset
     if (j >= front.frames.length) break
     const s = side.frames[i]
     const f = front.frames[j]
-    if (!valid(s) || !valid(f) || Number.isNaN(torS[i]) || Number.isNaN(torF[j])) continue
+    // the side view carries forward/back: without the hips in it there is no frame
+    if (!valid(s) || !hipsSeen(s.img) || Number.isNaN(torS[i])) continue
+    // the front view only counts when it sees the hips too (a camera close to the floor
+    // often cuts them off, and the model's guess for them then distorts every joint)
+    const fOk = !!f && valid(f) && hipsSeen(f.img) && !Number.isNaN(torF[j])
     const ks = TORSO_M / torS[i]
-    const kf = TORSO_M / torF[j]
+    const kf = fOk ? TORSO_M / torF[j] : 0
     const sHip = { x: ((s.img[23].x + s.img[24].x) / 2) * side.aspect, y: (s.img[23].y + s.img[24].y) / 2 }
-    const fHip = { x: ((f.img[23].x + f.img[24].x) / 2) * front.aspect, y: (f.img[23].y + f.img[24].y) / 2 }
-    const sx = Number.isNaN(fwd[i]) ? 1 : fwd[i]
-    const sz = Number.isNaN(lat[j]) ? 1 : lat[j]
+    const fHip = fOk ? { x: ((f.img[23].x + f.img[24].x) / 2) * front.aspect, y: (f.img[23].y + f.img[24].y) / 2 } : null
+    const ys: number[] = []
+    const yf: number[] = []
+    const ws: number[] = []
+    const wf: number[] = []
+    const zFront: number[] = []
     const world = s.img.map((p, k) => {
-      const q = f.img[k]
-      const ys = (p.y - sHip.y) * ks
-      const yf = (q.y - fHip.y) * kf
-      const ws = Math.max(1e-3, p.visibility)
-      const wf = Math.max(1e-3, q.visibility)
+      const q = fOk ? f.img[k] : null
+      ws.push(Math.max(1e-3, p.visibility * (inFrame(p) ? 1 : 0.05)))
+      wf.push(q && fHip ? q.visibility * (inFrame(q) ? 1 : 0) : 0)
+      ys.push((p.y - sHip.y) * ks)
+      yf.push(q && fHip ? (q.y - fHip.y) * kf : NaN)
+      zFront.push(q && fHip && wf[k] > 0 ? (q.x * front.aspect - fHip.x) * kf : NaN)
       return {
-        x: sx * (p.x * side.aspect - sHip.x) * ks,
-        y: (ys * ws + yf * wf) / (ws + wf),
-        z: sz * (q.x * front.aspect - fHip.x) * kf,
-        visibility: Math.min(p.visibility, q.visibility),
+        x: (p.x * side.aspect - sHip.x) * ks,
+        y: 0,
+        z: 0,
+        visibility: q ? Math.min(p.visibility, q.visibility) : p.visibility,
       }
     })
-    out.push({ t: (i - t0) / side.fps, world })
+    pre.push({ t: (i - t0) / side.fps, world, ys, yf, ws, wf, zFront, facing: Number.isNaN(facing[i]) ? 1 : facing[i] })
+  }
+
+  // handedness vote over frames where the front view gave the feet and hips: facing +x the
+  // subject's left must be at +z (MediaPipe / liftToWorld convention)
+  let vote = 0
+  for (const { world: w, zFront: z } of pre) {
+    if ([23, 24, 29, 30, 31, 32].some((k) => Number.isNaN(z[k]))) continue
+    const fx = w[31].x + w[32].x - w[29].x - w[30].x
+    const fz = z[31] + z[32] - z[29] - z[30]
+    const lx = w[23].x - w[24].x
+    const lz = z[23] - z[24]
+    vote += Math.sign(fz * lx - fx * lz)
+  }
+  const sign = vote > 0 ? -1 : 1
+
+  // pass 2, per joint over time. Switching source frame by frame (front camera sees the
+  // ankle, then doesn't) makes the joint jump, so: short front-view dropouts are bridged
+  // from the front track itself, and the weights cross-fade over a few frames.
+  const n = pre.length
+  const out = pre.map(({ t, world }) => ({ t, world: world.map((p) => ({ ...p })) }))
+  for (let k = 0; k < (pre[0]?.world.length ?? 0); k++) {
+    const zF = bridgeGaps(pre.map((f) => f.zFront[k]), BRIDGE_FRAMES)
+    const yF = bridgeGaps(pre.map((f) => f.yf[k]), BRIDGE_FRAMES)
+    // trust in the front view for this joint, faded in and out
+    const seen = smoothSeries(zF.map((z) => (Number.isNaN(z) ? 0 : 1)), FADE_SIGMA)
+    const wf = smoothSeries(pre.map((f, i) => (Number.isNaN(yF[i]) ? 0 : Math.max(f.wf[k], 0.5 * seen[i]))), FADE_SIGMA)
+    const ws = smoothSeries(pre.map((f) => f.ws[k]), FADE_SIGMA)
+    for (let i = 0; i < n; i++) {
+      const fallback = pre[i].facing * sideOffset(k)
+      const zf = Number.isNaN(zF[i]) ? fallback : sign * zF[i]
+      out[i].world[k].z = seen[i] * zf + (1 - seen[i]) * fallback
+      const yf = Number.isNaN(yF[i]) ? 0 : yF[i]
+      const w2 = Number.isNaN(yF[i]) ? 0 : wf[i]
+      out[i].world[k].y = (pre[i].ys[k] * ws[i] + yf * w2) / (ws[i] + w2)
+    }
   }
   return out
+}
+
+/** front-view dropouts up to this long (frames) are bridged by interpolation */
+const BRIDGE_FRAMES = 10
+/** cross-fade between sources over about this many frames (Gaussian sigma) */
+const FADE_SIGMA = 3
+
+/** linear interpolation across NaN runs of at most maxGap samples (ends left NaN) */
+function bridgeGaps(v: number[], maxGap: number): number[] {
+  const out = v.slice()
+  let last = -1
+  for (let i = 0; i < v.length; i++) {
+    if (Number.isNaN(v[i])) continue
+    if (last >= 0 && i - last > 1 && i - last - 1 <= maxGap)
+      for (let g = last + 1; g < i; g++) out[g] = v[last] + ((v[i] - v[last]) * (g - last)) / (i - last)
+    last = i
+  }
+  return out
+}
+
+/** Gaussian smoothing of a series (edges renormalised) */
+function smoothSeries(v: number[], sigma: number): number[] {
+  const r = Math.ceil(sigma * 3)
+  const w = Array.from({ length: 2 * r + 1 }, (_, i) => Math.exp(-((i - r) ** 2) / (2 * sigma * sigma)))
+  return v.map((_, i) => {
+    let s = 0
+    let ws = 0
+    for (let d = -r; d <= r; d++) {
+      const x = v[i + d]
+      if (x === undefined) continue
+      s += x * w[d + r]
+      ws += w[d + r]
+    }
+    return s / ws
+  })
+}
+
+const inFrame = (p: Lm) => p.x > 0.01 && p.x < 0.99 && p.y > 0.01 && p.y < 0.99
+const hipsSeen = (img: Lm[]) => [23, 24].every((i) => inFrame(img[i]) && img[i].visibility >= 0.4)
+const LEFT_BODY = new Set([11, 13, 15, 23, 25, 27, 29, 31])
+const RIGHT_BODY = new Set([12, 14, 16, 24, 26, 28, 30, 32])
+/** sideways position of a joint (m, left +) when only the side view sees it (as liftToWorld) */
+const sideOffset = (k: number) =>
+  LEFT_BODY.has(k) ? (k <= 16 ? 0.17 : 0.09) : RIGHT_BODY.has(k) ? (k <= 16 ? -0.17 : -0.09) : 0
+
+const LEG_BONES: [number, number][] = [
+  [23, 25],
+  [25, 27],
+  [24, 26],
+  [26, 28],
+]
+
+/**
+ * How much the fused leg bones change length over the clip (mean coefficient of variation).
+ * Real bones are rigid, so the correct time alignment of the two views minimises this.
+ */
+export function boneVariation(world: Lm[][]): number {
+  if (world.length < 2) return Infinity
+  let tot = 0
+  for (const [a, b] of LEG_BONES) {
+    const L = world.map((w) => Math.hypot(w[a].x - w[b].x, w[a].y - w[b].y, w[a].z - w[b].z))
+    const m = L.reduce((s, v) => s + v, 0) / L.length
+    tot += Math.sqrt(L.reduce((s, v) => s + (v - m) ** 2, 0) / L.length) / m
+  }
+  return tot / LEG_BONES.length
+}
+
+/**
+ * Small time lag between two cameras that share a clock (e.g. a phone over Continuity
+ * Camera arrives ~0.1-0.2 s after the laptop webcam): the offset (front index = side index
+ * + offset) within ±maxLag frames whose fusion has the most rigid leg bones.
+ */
+/**
+ * Camera delay from foot timing: which heel is lower (left minus right heel height) is seen
+ * the same way by any camera, so the two views' series line up at the true delay. Null when
+ * the correlation has no clear peak (too little walking with both feet visible).
+ */
+export function heelLag(side: ViewTrack, front: ViewTrack, maxLag: number): { offset: number; variation: number; confident: boolean } | null {
+  const sig = (v: ViewTrack) =>
+    v.frames.map((f) => (f.img && Math.min(f.img[29].visibility, f.img[30].visibility) >= 0.4 ? f.img[29].y - f.img[30].y : NaN))
+  const a = sig(side)
+  const b = sig(front)
+  const corr = (lag: number) => {
+    const xs: number[] = []
+    const ys: number[] = []
+    for (let i = 0; i < a.length; i++) {
+      const j = i + lag
+      if (j < 0 || j >= b.length || Number.isNaN(a[i]) || Number.isNaN(b[j])) continue
+      xs.push(a[i])
+      ys.push(b[j])
+    }
+    if (xs.length < 2 * side.fps) return 0
+    const mx = xs.reduce((s, v) => s + v, 0) / xs.length
+    const my = ys.reduce((s, v) => s + v, 0) / ys.length
+    let sxy = 0
+    let sxx = 0
+    let syy = 0
+    for (let k = 0; k < xs.length; k++) {
+      sxy += (xs[k] - mx) * (ys[k] - my)
+      sxx += (xs[k] - mx) ** 2
+      syy += (ys[k] - my) ** 2
+    }
+    // a leg-label mix-up in one view flips the sign: either way the timing matches
+    return Math.abs(sxy) / Math.sqrt(sxx * syy || 1)
+  }
+  let best = { offset: 0, c: corr(0) }
+  for (let lag = -maxLag; lag <= maxLag; lag++) {
+    const c = corr(lag)
+    if (c > best.c) best = { offset: lag, c }
+  }
+  if (best.c < HEEL_LAG_MIN_CORR || Math.abs(best.offset) >= maxLag) return null
+  return { offset: best.offset, variation: 1 - best.c, confident: true }
+}
+
+export function estimateLag(
+  side: ViewTrack,
+  front: ViewTrack,
+  maxLag: number,
+): { offset: number; variation: number; confident: boolean } {
+  const score = (lag: number) => {
+    const fused = fuseViews(side, front, lag)
+    return fused.length < side.fps ? Infinity : boneVariation(fused.map((f) => f.world))
+  }
+  const zero = score(0)
+  let best = { offset: 0, variation: zero }
+  for (let lag = -maxLag; lag <= maxLag; lag++) {
+    const v = lag === 0 ? zero : score(lag)
+    if (v < best.variation) best = { offset: lag, variation: v }
+  }
+  // only trust a clear minimum inside the search range; otherwise assume no delay
+  const confident = Math.abs(best.offset) < maxLag && best.variation < 0.92 * zero
+  return confident || best.offset === 0 ? { ...best, confident } : { offset: 0, variation: zero, confident: false }
 }
 
 /**
@@ -218,11 +394,80 @@ export function resampleFrames(frames: RawFrame[], fps: number, duration: number
  * Fuse + constant bone lengths + Recording (time re-based to the first fused frame).
  * Returns null when fewer than 6 frames had the subject in both views.
  */
+/** the lab's prosthesis option is an above-knee (transfemoral) leg on one side */
+export const aboveKnee = (side?: Side): Limb | undefined => (side ? { side, level: 'transfemoral' } : undefined)
+
 export function fusedRecording(side: ViewTrack, front: ViewTrack, offset: number, prostheticSide?: Side): Recording | null {
   const fused = fuseViews(side, front, offset)
   if (fused.length < 6) return null
-  const rigid = rigidBones(fused.map((f) => ({ t: f.t, img: null, world: f.world })))
-  const t0 = rigid[0].t
-  const frames = rigid.map((f) => ({ t: f.t - t0, world: f.world!.map((p) => [p.x, p.y, p.z, p.visibility] as Point) }))
-  return { frames, duration: frames[frames.length - 1].t, createdAt: Date.now(), prostheticSide }
+  const refined = refine3d(fused)
+  if (refined.length < 6) return null
+  const t0 = refined[0].t
+  // the side camera carries forward/back and knee bend: where it has the legs cut off by the
+  // frame edge, angles are unreliable (fused time = side time - the lag trim)
+  const trim = Math.max(0, -offset) / side.fps
+  const flags = flagTimes(
+    refined.map((f) => f.t),
+    edgeTimes(side.frames).map((t) => t - trim),
+  )
+  const frames = refined.map((f, i) => ({
+    t: f.t - t0,
+    world: f.world.map((p) => [p.x, p.y, p.z, p.visibility] as Point),
+    ...(flags[i] ? { lowConfidence: true } : {}),
+  }))
+  const raw = fused.map((f) => ({ t: f.t - t0, world: f.world.map((p) => [p.x, p.y, p.z, p.visibility] as Point) }))
+  return { frames, duration: frames[frames.length - 1].t, createdAt: Date.now(), prostheticSide, limb: aboveKnee(prostheticSide), raw }
+}
+
+/** frames whose knees/ankles are this unsure are dropped (walking in/out of frame) */
+const MIN_LEG_VIS = 0.35
+/** largest camera-to-camera delay searched for (phone over Wi-Fi vs built-in webcam) */
+/** heel timing must correlate at least this well between the views to set the delay */
+const HEEL_LAG_MIN_CORR = 0.5
+const MAX_LAG_SEC = 0.6
+/** swap the cameras when the "side" one sees the hips this many times wider than the "front" one */
+const SWAP_MARGIN = 2
+
+/**
+ * Two live cameras recorded on one clock -> cleaned view tracks, measured camera delay and
+ * the fused 3-D recording. `raw` frames carry seconds since the recording started.
+ */
+export function buildTwoCamRecording(
+  raw: { side: RawFrame[]; front: RawFrame[] },
+  aspect: { side: number; front: number },
+  duration: number,
+  prostheticSide?: Side,
+  fps = 30,
+) {
+  const track = (v: 'side' | 'front'): ViewTrack => {
+    const gated = raw[v].map((f) => {
+      if (!f.img) return f
+      const legVis = [25, 26, 27, 28].reduce((s, i) => s + f.img![i].visibility, 0) / 4
+      return legVis < MIN_LEG_VIS ? { t: f.t, img: null, world: null } : f
+    })
+    // clean up on the camera's own frame times, then put both cameras on one fps timeline
+    // (they share a clock). Resampling first would feed the clean-up interpolated frames.
+    const cleaned = cleanupClip(gated, aspect[v], { labelTrust: 0.3, limb: aboveKnee(prostheticSide) }).frames
+    const frames = resampleFrames(cleaned as RawFrame[], fps, duration)
+    return { frames: frames as RawFrame[], fps, aspect: aspect[v] }
+  }
+  // the cameras may have been picked the wrong way round: the side camera is the one that
+  // sees the hips overlapping (narrow), the front one sees them side by side
+  const swapped = facesCamera(raw.side, aspect.side) > SWAP_MARGIN * facesCamera(raw.front, aspect.front)
+  const [side, front] = swapped ? [track('front'), track('side')] : [track('side'), track('front')]
+  // the phone's feed usually arrives a little after the webcam's: find that delay (from the
+  // feet's up-and-down timing, which both cameras see; else from the fused skeleton)
+  const maxLag = Math.round(MAX_LAG_SEC * fps)
+  const lag = heelLag(side, front, maxLag) ?? estimateLag(side, front, maxLag)
+  const recording = fusedRecording(side, front, lag.offset, prostheticSide)
+  return { side, front, lag, recording, swapped }
+}
+
+/** how much a camera sees the walker face-on: median image hip width / leg length (~0.05 side, ~0.3 front) */
+function facesCamera(frames: RawFrame[], aspect: number): number {
+  const r = frames
+    .filter((f) => f.img && f.img[23].visibility >= 0.4 && f.img[24].visibility >= 0.4)
+    .map((f) => (Math.abs(f.img![23].x - f.img![24].x) * aspect) / Math.max(1e-3, imageLeg(f.img!, aspect)))
+    .sort((a, b) => a - b)
+  return r.length ? r[r.length >> 1] : 0
 }

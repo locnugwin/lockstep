@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
+    "native": "tools/native-track/.venv/bin/python tools/native-track/server.py",
+    "native:setup": "sh tools/native-track/setup.sh",
     "dev:web": "vite",
     "dev:mastra": "mastra dev",
     "pose": "uv run scripts/pose-server.py",

@@ -13,10 +13,21 @@ import type { Candidate } from './subjectTrack'
  */
 export type PoseModel = 'rtmpose' | 'heavy' | 'full' | 'lite'
 
+/** something a pose model can read one frame from */
+export type FrameSource = HTMLVideoElement | HTMLCanvasElement
+
+/** pixel size of a frame source */
+export const frameSize = (src: FrameSource) =>
+  src instanceof HTMLVideoElement ? { W: src.videoWidth, H: src.videoHeight } : { W: src.width, H: src.height }
+
 export interface PoseEstimator {
   label: string
   /** one frame; timestamps must increase (MediaPipe VIDEO mode) */
-  estimate(video: HTMLVideoElement, tsMs: number, stream?: string): Promise<{ img: Lm[]; world: Lm[] } | null>
+  /**
+   * @param video a playing video, or a canvas holding one frame of it (live tracking copies
+   *              each frame first so the overlay can be drawn on exactly the analysed frame)
+   */
+  estimate(video: FrameSource, tsMs: number, stream?: string): Promise<{ img: Lm[]; world: Lm[] } | null>
   reset(): void
   close(): void
   /** offline analysis: trade speed for accuracy (e.g. run the person detector every frame) */
@@ -29,10 +40,15 @@ export interface PoseEstimator {
   toWorld?(img: Lm[], aspect: number): Lm[]
   /** can track several cameras at once (estimate's `stream` argument) */
   multiStream?: boolean
+  /**
+   * Several cameras' current frames in one call (one per stream), cheaper than one estimate()
+   * each where the model can batch them (RTMPose on WebGPU).
+   */
+  estimateMany?(frames: { video: FrameSource; stream: string }[]): Promise<({ img: Lm[]; world: Lm[] } | null)[]>
 }
 
 // WASM version must match the installed @mediapipe/tasks-vision package.
-const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm'
+export const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm'
 const modelUrl = (m: string) =>
   `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${m}/float16/latest/pose_landmarker_${m}.task`
 
@@ -84,11 +100,15 @@ async function createRtm(): Promise<PoseEstimator> {
     label: `RTMPose-m · ${rtm.backend}`,
     multiStream: true,
     async estimate(video, _ts, stream) {
-      const W = video.videoWidth
-      const H = video.videoHeight
+      const { W, H } = frameSize(video)
       const r = await rtm.estimate(video, W, H, stream)
       if (!r) return null
       return { img: r.img, world: liftToWorld(r.img, W / H) }
+    },
+    async estimateMany(frames) {
+      const sized = frames.map(({ video, stream }) => ({ source: video, stream, ...frameSize(video) }))
+      const rs = await rtm.estimateMany(sized)
+      return rs.map((r, i) => (r ? { img: r.img, world: liftToWorld(r.img, sized[i].W / sized[i].H) } : null))
     },
     reset: () => rtm.reset(),
     close: () => void rtm.release(),

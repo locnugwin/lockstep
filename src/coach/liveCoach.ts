@@ -1,0 +1,178 @@
+import type { Lm, RawFrame } from '../pose/cleanup';
+import type { Point, Recording } from '../pose/landmarks';
+import { GIVE_WAY_DEG, analyzeGait } from './gait';
+
+/**
+ * The coach during the 30 s capture on /live. Everything here runs in the browser with no
+ * model in the loop: lines are written ahead of time, and safety comes from the same gait
+ * analysis the debrief uses, run on the last few seconds.
+ */
+
+export const CAPTURE_SECONDS = 30;
+export const COUNTDOWN_SECONDS = 3;
+
+// ---------- getting in position ----------
+
+export interface PositionCheck {
+  ok: boolean;
+  /** what to fix first, said the way the coach would say it */
+  advice: string | null;
+  checks: { label: string; ok: boolean }[];
+}
+
+const vis = (p: Lm | undefined, min = 0.45) => !!p && p.visibility >= min;
+
+/** Is the whole person in view, from head to feet, at a usable size? (image landmarks) */
+export function checkPosition(img: Lm[] | null): PositionCheck {
+  if (!img) {
+    return { ok: false, advice: 'Step into view of the camera.', checks: [{ label: 'In view', ok: false }, { label: 'Head to feet', ok: false }, { label: 'Distance', ok: false }] };
+  }
+  const head = img[0];
+  const ankles = [img[27], img[28]];
+  const feetIn = ankles.every((a) => vis(a) && a.y < 0.97);
+  const headIn = vis(head, 0.3) && head.y > 0.02;
+  const top = head.y;
+  const bottom = Math.max(ankles[0].y, ankles[1].y);
+  const height = bottom - top;
+  const tooClose = height > 0.9 || !feetIn;
+  const tooFar = height < 0.35;
+  const checks = [
+    { label: 'In view', ok: true },
+    { label: 'Head to feet', ok: feetIn && headIn },
+    { label: 'Distance', ok: !tooClose && !tooFar },
+  ];
+  let advice: string | null = null;
+  if (!feetIn) advice = 'Step back a little so I can see your feet.';
+  else if (!headIn) advice = 'Step back a little so I can see all of you.';
+  else if (tooClose) advice = 'Take a step or two back from the camera.';
+  else if (tooFar) advice = 'Come a little closer to the camera.';
+  return { ok: !advice, advice, checks };
+}
+
+// ---------- what the coach says ----------
+
+export const lines = {
+  hello: (name: string) => `Hi ${name}! Turn on your camera and stand where it can see you from head to toe.`,
+  ready: "Perfect, I can see all of you. Give me a thumbs up when you're ready to walk.",
+  notThumbsUp: "I see your hand. Make it a thumbs up when you're ready.",
+  confirmed: 'Got it! Starting in three, two, one.',
+  go: 'Go ahead and walk, nice and natural, at your usual pace. Turn around whenever you need to.',
+  /** said at these seconds into the capture */
+  during: [
+    { at: 9, text: 'Looking good. Keep that steady rhythm.' },
+    { at: 16, text: "Halfway there. You're doing great." },
+    { at: 23, text: 'Nice and tall through your chest.' },
+    { at: 27, text: 'Last few steps.' },
+  ],
+  done: (name: string) => `And stop. Great work, ${name}! Give me a moment to look at that walk.`,
+  giveWay: 'Whoa, careful! Are you okay? Take a second to get steady before you keep going.',
+  stumble: 'Careful there! Steady yourself first. There is no rush.',
+  lost: "I've lost sight of you. Step back into view when you can.",
+  fall: "Are you okay? Stay where you are and take your time. I've stopped the recording.",
+  stopped: "No problem, I've stopped. We can try again whenever you're ready.",
+};
+
+// ---------- safety during the capture ----------
+
+export type SafetyEvent =
+  | { kind: 'give-way'; t: number; side: 'left' | 'right'; extraDeg: number }
+  | { kind: 'stumble'; t: number; trunkDeg: number }
+  | { kind: 'fall'; t: number }
+  | { kind: 'lost'; t: number };
+
+/** seconds of walking re-analysed each check (enough stances for each leg's usual knee curve) */
+const WINDOW_S = 12;
+/**
+ * A knee giving way this much (beyond the leg's usual bend at that point of stance) gets a
+ * worried word mid-walk; the debrief covers everything from GIVE_WAY_DEG up. Tuned on
+ * synthetic walks with jitter (no false alarms up to 5 cm; a real 28° buckle reads ~20-23°
+ * after smoothing, ~1-1.5 s later). Check it on a real capture.
+ */
+export const LIVE_GIVE_WAY_DEG = GIVE_WAY_DEG + 3;
+const LOST_AFTER_S = 2.5;
+/** frames each side in the smoothing average */
+const SMOOTH = 2;
+/** torso this far from upright (shoulders vs hips, in the image) for this long: on the floor */
+const FALL_TORSO_DEG = 60;
+const FALL_HOLD_S = 0.6;
+
+function torsoTiltDeg(img: Lm[]): number | null {
+  const [ls, rs, lh, rh] = [img[11], img[12], img[23], img[24]];
+  if (![ls, rs, lh, rh].every((p) => vis(p, 0.4))) return null;
+  const dx = (ls.x + rs.x - lh.x - rh.x) / 2;
+  const dy = (ls.y + rs.y - lh.y - rh.y) / 2;
+  return (Math.atan2(Math.abs(dx), -dy) * 180) / Math.PI;
+}
+
+/**
+ * Feed it every tracked frame during the capture; `check()` (about once a second) returns
+ * safety events not reported before. Only clear events count, so the coach doesn't cry wolf
+ * mid-walk; the debrief goes over the smaller ones.
+ */
+export class SafetyWatch {
+  private giveWayDeg: number;
+  constructor(giveWayDeg = LIVE_GIVE_WAY_DEG) {
+    this.giveWayDeg = giveWayDeg;
+  }
+  private frames: RawFrame[] = [];
+  private reported = new Set<string>();
+  private lastSeen = 0;
+  private lostSaid = false;
+  private tiltedSince: number | null = null;
+
+  add(f: RawFrame) {
+    this.frames.push(f);
+    if (f.img && f.world) {
+      this.lastSeen = f.t;
+      this.lostSaid = false;
+      const tilt = torsoTiltDeg(f.img);
+      this.tiltedSince = tilt !== null && tilt > FALL_TORSO_DEG ? (this.tiltedSince ?? f.t) : null;
+    }
+  }
+
+  check(now: number): SafetyEvent[] {
+    const out: SafetyEvent[] = [];
+    if (this.tiltedSince !== null && this.lastSeen - this.tiltedSince >= FALL_HOLD_S && this.once(`fall`)) out.push({ kind: 'fall', t: this.tiltedSince });
+    if (now - this.lastSeen > LOST_AFTER_S && now > LOST_AFTER_S && !this.lostSaid) {
+      this.lostSaid = true;
+      out.push({ kind: 'lost', t: now });
+    }
+    const rec = this.window(now);
+    if (rec) {
+      const g = analyzeGait(rec);
+      for (const w of g.giveWays) {
+        if (w.extraDeg >= this.giveWayDeg && this.once(`gw:${w.side}:${w.t.toFixed(1)}`, w.t)) out.push({ kind: 'give-way', t: w.t, side: w.side, extraDeg: w.extraDeg });
+      }
+      for (const s of g.stumbles) if (this.once(`st:${s.t.toFixed(1)}`, s.t)) out.push({ kind: 'stumble', t: s.t, trunkDeg: s.trunkDeg });
+    }
+    return out;
+  }
+
+  private window(now: number): Recording | null {
+    const recent = this.frames.filter((f) => f.t >= now - WINDOW_S && f.world);
+    if (recent.length < 60) return null;
+    // a short centred average: live landmarks jitter more than the cleaned-up clip the debrief uses
+    const frames = recent.map((f, i) => {
+      const near = recent.slice(Math.max(0, i - SMOOTH), i + SMOOTH + 1);
+      const world = f.world!.map((p, j) => {
+        const avg = (k: 'x' | 'y' | 'z') => near.reduce((a, g) => a + g.world![j][k], 0) / near.length;
+        return [avg('x'), avg('y'), avg('z'), p.visibility] as Point;
+      });
+      return { t: f.t, world };
+    });
+    return { frames, duration: frames[frames.length - 1].t - frames[0].t, createdAt: 0 };
+  }
+
+  /** true the first time an event is seen (and not near one already reported) */
+  private once(key: string, t?: number): boolean {
+    if (this.reported.has(key)) return false;
+    if (t !== undefined) {
+      for (const k of this.reported) {
+        const kt = Number(k.split(':').pop());
+        if (k.startsWith(key.split(':')[0]) && Math.abs(kt - t) < 1.5) return false;
+      }
+    }
+    this.reported.add(key);
+    return true;
+  }
+}

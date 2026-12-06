@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useLivePose, type LivePoseFrame } from '@/pose/useLivePose';
 
 type Status = 'idle' | 'starting' | 'live' | 'error';
@@ -6,12 +6,19 @@ type Status = 'idle' | 'starting' | 'live' | 'error';
 type WebcamFeedProps = {
   /** each tracked pose frame (null when no one is in view); e.g. to feed the coach */
   onPose?: (frame: LivePoseFrame | null) => void;
-  /** the camera has just started showing video */
-  onLive?: () => void;
+  /** the camera turned on or off */
+  onLive?: (live: boolean) => void;
+  /** the pose model in use, once it's loaded (e.g. "RTMPose-m · webgpu") */
+  onModel?: (label: string) => void;
+  /** to read frames from the camera (e.g. a close-up of a raised hand) */
+  videoRef?: RefObject<HTMLVideoElement | null>;
+  /** drawn over the feed (not mirrored) */
+  children?: ReactNode;
 };
 
-export function WebcamFeed({ onPose, onLive }: WebcamFeedProps = {}) {
-  const videoRef = useRef<HTMLVideoElement>(null);
+export function WebcamFeed({ onPose, onLive, onModel, videoRef: outerVideoRef, children }: WebcamFeedProps = {}) {
+  const innerVideoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = outerVideoRef ?? innerVideoRef;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [status, setStatus] = useState<Status>('idle');
@@ -20,6 +27,10 @@ export function WebcamFeed({ onPose, onLive }: WebcamFeedProps = {}) {
   // RTMPose-m starts loading as soon as the page mounts, so it's usually ready by the
   // time the camera is; it only runs while the camera is live.
   const pose = useLivePose(videoRef, canvasRef, { active: status === 'live', onFrame: onPose });
+  const modelLabel = pose.model === 'ready' ? pose.label : null;
+  useEffect(() => {
+    if (modelLabel) onModel?.(modelLabel);
+  }, [modelLabel, onModel]);
 
   async function start() {
     setStatus('starting');
@@ -36,7 +47,7 @@ export function WebcamFeed({ onPose, onLive }: WebcamFeedProps = {}) {
       video.srcObject = stream;
       await video.play();
       setStatus('live');
-      onLive?.();
+      onLive?.(true);
     } catch (err) {
       setError(describe(err));
       setStatus('error');
@@ -49,6 +60,7 @@ export function WebcamFeed({ onPose, onLive }: WebcamFeedProps = {}) {
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
     setStatus('idle');
+    onLive?.(false);
   }
 
   // free the camera when the user leaves the page
@@ -76,6 +88,8 @@ export function WebcamFeed({ onPose, onLive }: WebcamFeedProps = {}) {
           </>
         )}
       </div>
+
+      {status === 'live' && children}
 
       {status !== 'live' ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-white">
