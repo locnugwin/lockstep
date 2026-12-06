@@ -1,56 +1,97 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { BackButton } from '@/components/BackButton';
-import { CoachAvatar, type CoachAvatarHandle } from '@/components/CoachAvatar';
 import { DevSettings } from '@/components/DevSettings';
-import { Panel } from '@/components/Panel';
-import { WebcamFeed } from '@/components/Webcam';
-import { createSession, getProfile } from '@/coach/client';
-import {
-  CAPTURE_SECONDS,
-  COUNTDOWN_SECONDS,
-  SafetyWatch,
-  checkPosition,
-  lines,
-  type PositionCheck,
-  type SafetyEvent,
-} from '@/coach/liveCoach';
-import { createSpeaker, silentSpeaker, type Speaker } from '@/coach/voice';
-import type { RawFrame } from '@/pose/cleanup';
+import { getProfile, streamLiveDebrief } from '@/coach/client';
+import { CAPTURE_SECONDS, COUNTDOWN_SECONDS, SafetyWatch, checkPosition, lines, type SafetyEvent } from '@/coach/liveCoach';
+import type { DebriefStep, DebriefStreamLine, PlanCard } from '@/coach/liveDebriefTypes';
+import { CameraTile } from '@/live/CameraTile';
+import { Melissa } from '@/live/Melissa';
+import { PlanPanel } from '@/live/PlanPanel';
+import SimStage from '@/live/SimStage';
+import type { MelissaHandle, PageRect, SimHandle } from '@/live/types';
+import { useLiveCams } from '@/live/useLiveCams';
+import type { Recording } from '@/pose/landmarks';
 import type { Limb } from '@/pose/limb';
-import { buildRecording } from '@/pose/recording';
-import { useThumbsUp, type ThumbsUpStatus } from '@/pose/thumbsUp';
-import type { LivePoseFrame } from '@/pose/useLivePose';
+import { useThumbsUp } from '@/pose/thumbsUp';
 
 /**
- * /live: a 30-second guided walk.
- *   camera on → get in position → thumbs up (checked by Gemini) → 3-2-1 → walk for 30 s
- *   (the coach encourages, and reacts if a knee gives way or they stumble) → saved and
- *   analysed → the debrief page.
+ * /live: a 30-second guided walk, start to finish on one screen.
+ *
+ *   Melissa roams the left third; on the right, the two cameras over the live 3D body.
+ *   Tap her → she introduces herself → step into frame → thumbs up (checked by Gemini) →
+ *   3-2-1 → walk for 30 s → the cameras fold away, the 3D replay takes the whole right side,
+ *   she hops into it and talks through what she saw, one step per Next (or Space): pointing
+ *   at the leg, flaring up sore spots, then pulling in this week's plan and acting it out.
+ *
+ * Nothing she says is written out anywhere except the running caption above her head.
  */
 
 type Stage =
-  | { name: 'setup' }
-  | { name: 'position' }
-  | { name: 'countdown'; left: number }
-  | { name: 'capture'; elapsed: number }
-  | { name: 'safety'; event: SafetyEvent; elapsed: number }
-  | { name: 'saving' }
-  | { name: 'error'; message: string };
-
-type Line = { text: string; tone?: 'worry' };
+  | 'idle' // cameras and 3D running, waiting for a tap
+  | 'intro' // she is introducing herself
+  | 'ready' // waiting for the thumbs up
+  | 'countdown'
+  | 'walk'
+  | 'safety' // a possible fall stopped the walk
+  | 'wrap' // walk over: building the recording, the replay comes up
+  | 'debrief'
+  | 'done';
 
 /** enough walking to be worth reviewing when a capture ends early */
 const MIN_REVIEW_S = 10;
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+const pick = <T,>(list: T[], n: number) => list[n % list.length];
+
+/** an element's place on the page, kept up to date as the layout moves */
+function useRect(ref: RefObject<HTMLElement | null>): PageRect {
+  const [rect, setRect] = useState<PageRect>({ x: 0, y: 0, w: 0, h: 0 });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const read = () => {
+      const b = el.getBoundingClientRect();
+      setRect((r) => (r.x === b.left && r.y === b.top && r.w === b.width && r.h === b.height ? r : { x: b.left, y: b.top, w: b.width, h: b.height }));
+    };
+    read();
+    const watch = new ResizeObserver(read);
+    watch.observe(el);
+    window.addEventListener('resize', read);
+    return () => {
+      watch.disconnect();
+      window.removeEventListener('resize', read);
+    };
+  }, [ref]);
+  return rect;
+}
+
+const rectOf = (el: HTMLElement | null): PageRect | null => {
+  if (!el) return null;
+  const b = el.getBoundingClientRect();
+  return { x: b.left, y: b.top, w: b.width, h: b.height };
+};
+
+/** height kept free at the bottom of the 3D view for the step dots and Next */
+const NEXT_BAR = 72;
+/** room for the plan panel on the right of the 3D view */
+const panelWidth = (sim: PageRect) => Math.round(Math.min(400, Math.max(280, sim.w * 0.4)));
+/** where Melissa may stand inside the 3D view (clear of the Next bar, and of the plan panel when it is in) */
+const simZone = (sim: PageRect, withPanel: boolean): PageRect => {
+  const right = withPanel ? panelWidth(sim) + 28 : 12;
+  return { x: sim.x + 12, y: sim.y + 12, w: Math.max(120, sim.w - 12 - right), h: Math.max(120, sim.h - 12 - NEXT_BAR) };
+};
+/** where she lands when she hops in: to one side, so the replay is not behind her */
+const landing = (sim: PageRect): PageRect => ({ ...simZone(sim, false), w: Math.min(sim.w - 24, Math.max(370, sim.w * 0.3)) });
 
 export default function LiveDemoPage() {
-  const navigate = useNavigate();
-  const [stage, setStage] = useState<Stage>({ name: 'setup' });
-  const stageRef = useRef<Stage>(stage);
+  const [stage, setStage] = useState<Stage>('idle');
+  const stageRef = useRef<Stage>('idle');
   const go = useCallback((s: Stage) => {
     stageRef.current = s;
     setStage(s);
   }, []);
+  /** bumped whenever the flow moves on, so a sequence that was waiting knows to give up */
+  const run = useRef(0);
 
   // who is walking (the analysis on the server uses the stored profile too)
   const [person, setPerson] = useState<{ name: string; limb?: Limb }>({ name: 'there' });
@@ -62,476 +103,545 @@ export default function LiveDemoPage() {
       .catch(() => {});
   }, []);
 
-  // ---------- the coach's voice ----------
-  // Melissa (the avatar) says each line through ElevenLabs with her mouth moving to it; when
-  // that can't be done the speaker below takes over (browser voice, else captions at reading pace).
-  const coach = useRef<CoachAvatarHandle>(null);
-  const speaker = useRef<Speaker>(silentSpeaker());
-  const [voice, setVoice] = useState<Speaker['engine']>('none');
-  const hush = useCallback(() => {
-    coach.current?.stop();
-    speaker.current.stop();
-  }, []);
-  const fallbackSpeak = useCallback((text: string) => speaker.current.speak(text), []);
-  useEffect(() => {
-    let live = true;
-    void createSpeaker().then((s) => {
-      if (!live) return;
-      speaker.current = s;
-      setVoice(s.engine);
-    });
-    return () => {
-      live = false;
-      speaker.current.stop();
-    };
-  }, []);
+  const cams = useLiveCams({ limb: person.limb });
+  const melissa = useRef<MelissaHandle>(null);
+  const sim = useRef<SimHandle>(null);
+
+  // ---------- layout ----------
+  const homeRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
+  const simRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const home = useRect(homeRef);
+  const column = useRect(columnRef);
+  const simRect = useRect(simRef);
+  /** the cameras fold away once the walk is over */
+  const review = stage === 'wrap' || stage === 'debrief' || stage === 'done';
+  // two squares side by side, but never so tall that the 3D view is squeezed out
+  const camRow = Math.max(0, Math.min((column.w - 12) / 2, column.h * 0.54));
+
+  const [where, setWhere] = useState<'home' | 'sim'>('home');
+  const [plan, setPlan] = useState<{ title: string; exercises: PlanCard[] } | null>(null);
+  const [panelIn, setPanelIn] = useState(false);
+  const zone = where === 'home' ? home : simZone(simRect, panelIn);
+
+  // ---------- her voice ----------
   const [muted, setMuted] = useState(false);
-  const mutedRef = useRef(false);
-  const [said, setSaid] = useState<Line[]>([]);
-  const say = useCallback((text: string, tone?: 'worry'): Promise<void> => {
-    setSaid((l) => [...l, { text, tone }]);
-    hush();
-    if (mutedRef.current) return Promise.resolve();
-    return coach.current ? coach.current.speak(text) : speaker.current.speak(text);
-  }, [hush]);
-
-  // ---------- camera and pose ----------
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const poseRef = useRef<LivePoseFrame | null>(null);
-  const modelRef = useRef('');
-  const capture = useRef({ t0: 0, frames: [] as RawFrame[], watch: new SafetyWatch(), aspect: 16 / 9, said: new Set<number>() });
-
-  const onPose = useCallback((frame: LivePoseFrame | null) => {
-    poseRef.current = frame;
-    if (stageRef.current.name !== 'capture') return;
-    const c = capture.current;
-    const t = (frame?.t ?? videoRef.current?.currentTime ?? 0) - c.t0;
-    const f: RawFrame = { t, img: frame?.img ?? null, world: frame?.world ?? null };
-    c.frames.push(f);
-    c.watch.add(f);
+  const talking = useRef(0);
+  const say = useCallback(async (text: string, tone?: 'worry') => {
+    talking.current++;
+    try {
+      await melissa.current?.speak(text, tone ? { tone } : undefined);
+    } finally {
+      talking.current--;
+    }
   }, []);
-  const onModel = useCallback((label: string) => {
-    modelRef.current = label;
-  }, []);
-  const onLive = useCallback(
-    (live: boolean) => {
-      if (live) {
-        go({ name: 'position' });
+
+  // ---------- tap → introduction ----------
+  const startIntro = useCallback(async () => {
+    if (stageRef.current !== 'idle') return;
+    const id = ++run.current;
+    go('intro');
+    void melissa.current?.perform('wave', 1400);
+    for (const line of lines.intro(person.name)) {
+      await say(line);
+      if (run.current !== id) return;
+    }
+    go('ready');
+  }, [go, say, person.name]);
+
+  // ---------- waiting for the thumbs up: a nudge now and then ----------
+  useEffect(() => {
+    if (stage !== 'ready') return;
+    let n = 0;
+    let wasOk = checkPosition(cams.primaryPoseRef.current?.img ?? null).ok;
+    let nextAt = performance.now() + 9000 + Math.random() * 4000;
+    const id = setInterval(() => {
+      const pose = cams.primaryPoseRef.current;
+      const p = checkPosition(pose?.img ?? null);
+      const now = performance.now();
+      if (talking.current > 0) {
+        nextAt = Math.max(nextAt, now + 6000);
+        wasOk = p.ok;
         return;
       }
-      hush();
-      if (stageRef.current.name !== 'saving') go({ name: 'setup' });
-    },
-    [go, hush],
-  );
-
-  // ---------- getting in position ----------
-  const [position, setPosition] = useState<PositionCheck>(checkPosition(null));
-  useEffect(() => {
-    if (stage.name !== 'position') return;
-    let readySaid = false;
-    let lastAdvice: string | null = null;
-    let adviceSince = 0;
-    let lastSpoken = 0;
-    const id = setInterval(() => {
-      const p = checkPosition(poseRef.current?.img ?? null);
-      setPosition(p);
-      const now = performance.now();
-      if (p.ok && !readySaid) {
-        readySaid = true;
-        lastSpoken = now;
-        void say(lines.ready);
-      }
-      // say what to fix only once it has been the problem for a couple of seconds
-      if (p.advice !== lastAdvice) {
-        lastAdvice = p.advice;
-        adviceSince = now;
-      } else if (p.advice && now - adviceSince > 2500 && now - lastSpoken > 7000) {
-        lastSpoken = now;
-        readySaid = false;
-        void say(p.advice);
-      }
-    }, 250);
+      let line: string | null = null;
+      if (p.ok && !wasOk) line = lines.ready;
+      else if (now >= nextAt) line = !pose ? pick(lines.comeIn, n) : p.advice ? `${p.advice} Then give me a thumbs up.` : pick(lines.reminders, n);
+      wasOk = p.ok;
+      if (!line) return;
+      n++;
+      nextAt = now + 10000 + Math.random() * 7000;
+      void say(line);
+    }, 500);
     return () => clearInterval(id);
-  }, [stage.name, say]);
+  }, [stage, say, cams.primaryPoseRef]);
 
-  // ---------- thumbs up → countdown ----------
-  const startCountdown = useCallback(() => {
+  // ---------- thumbs up → 3-2-1 → walk ----------
+  const [count, setCount] = useState(COUNTDOWN_SECONDS);
+  const [elapsed, setElapsed] = useState(0);
+  const watch = useRef(new SafetyWatch());
+  const moments = useRef<SafetyEvent[]>([]);
+  const saidDuring = useRef(new Set<number>());
+  const startCountdown = useCallback(async () => {
+    if (stageRef.current !== 'intro' && stageRef.current !== 'ready') return;
+    const id = ++run.current;
+    go('countdown');
     void say(lines.confirmed);
-    go({ name: 'countdown', left: COUNTDOWN_SECONDS });
-  }, [go, say]);
-  const [confirmed, setConfirmed] = useState<ThumbsUpStatus | null>(null);
-  const onThumbsUp = useCallback(
-    (s: ThumbsUpStatus) => {
-      setConfirmed(s);
-      startCountdown();
-    },
-    [startCountdown],
-  );
-  const thumbs = useThumbsUp(videoRef, poseRef, { enabled: stage.name === 'position', onConfirmed: onThumbsUp });
+    void melissa.current?.perform('cheer', 1200);
+    for (let left = COUNTDOWN_SECONDS; left >= 1; left--) {
+      setCount(left);
+      await sleep(1000);
+      if (run.current !== id) return;
+    }
+    watch.current = new SafetyWatch();
+    moments.current = [];
+    saidDuring.current = new Set();
+    cams.startCapture();
+    setElapsed(0);
+    go('walk');
+    void say(lines.go);
+  }, [go, say, cams]);
+
+  const thumbs = useThumbsUp(cams.primaryVideoRef, cams.primaryPoseRef as Parameters<typeof useThumbsUp>[1], {
+    enabled: stage === 'ready' || stage === 'intro',
+    onConfirmed: () => void startCountdown(),
+  });
   const notYetSaid = useRef(0);
   useEffect(() => {
-    if (thumbs.phase !== 'not-yet' || performance.now() - notYetSaid.current < 8000) return;
+    if (thumbs.phase !== 'not-yet' || stageRef.current !== 'ready' || performance.now() - notYetSaid.current < 10000) return;
     notYetSaid.current = performance.now();
     void say(lines.notThumbsUp);
   }, [thumbs.phase, say]);
 
-  // ---------- countdown → capture ----------
-  const [moments, setMoments] = useState<SafetyEvent[]>([]);
-  useEffect(() => {
-    if (stage.name !== 'countdown') return;
-    const id = setTimeout(() => {
-      if (stage.left > 1) {
-        go({ name: 'countdown', left: stage.left - 1 });
-        return;
-      }
-      const video = videoRef.current;
-      capture.current = {
-        t0: video?.currentTime ?? 0,
-        frames: [],
-        watch: new SafetyWatch(),
-        aspect: video && video.videoHeight ? video.videoWidth / video.videoHeight : 16 / 9,
-        said: new Set(),
-      };
-      setMoments([]);
-      go({ name: 'capture', elapsed: 0 });
-      void say(lines.go);
-    }, 1000);
-    return () => clearTimeout(id);
-  }, [stage, go, say]);
+  // ---------- the debrief: steps arrive one at a time, she plays each on Next ----------
+  const [recording, setRecording] = useState<Recording | null>(null);
+  const steps = useRef<DebriefStep[]>([]);
+  const streamOver = useRef(false);
+  const stream = useRef<AbortController | null>(null);
+  /** the step she is on (-1 before the first), and one she is waiting for the server to send */
+  const [at, setAt] = useState(-1);
+  const atRef = useRef(-1);
+  const awaited = useRef<number | null>(null);
+  const [stepCount, setStepCount] = useState(0);
+  const [active, setActive] = useState<number | null>(null);
+  const [doneCards, setDoneCards] = useState<number[]>([]);
+  const [shown, setShown] = useState<DebriefStep | null>(null);
 
-  // ---------- the 30 s capture ----------
+  const playStep = useCallback(
+    async (i: number) => {
+      const step = steps.current[i];
+      const m = melissa.current;
+      const s = sim.current;
+      if (!step || !m) return;
+      const id = ++run.current;
+      const live = () => run.current === id;
+      atRef.current = i;
+      setAt(i);
+      setShown(step);
+      // read the next line ahead so there is no gap after Next
+      const next = steps.current[i + 1];
+      if (next) m.prefetch(next.say);
+      m.setIdle(false);
+      m.pointAt(null);
+      s?.setFlare(null);
+      setActive(null);
+
+      if (step.kind === 'intro') {
+        s?.setView('angle');
+        s?.play(null, 1);
+        await say(step.say);
+      } else if (step.kind === 'point') {
+        const f = step.focus;
+        s?.setView(f.view, f.side);
+        s?.play([f.t0, f.t1], 0.5);
+        m.pointAt(() => sim.current?.project(f.part, f.side) ?? null);
+        const spoken = say(step.say);
+        // the sore spot lights up once her hand is on it; a moment worth freezing is frozen after one slow pass
+        await sleep(650);
+        if (!live()) return;
+        if (f.flare) s?.setFlare({ part: f.part, side: f.side, level: f.flare });
+        if (f.pauseAt !== null) {
+          await sleep(Math.min(3500, ((f.t1 - f.t0) / 0.5) * 1000));
+          if (!live()) return;
+          s?.pause(f.pauseAt);
+        }
+        await spoken;
+      } else if (step.kind === 'plan') {
+        s?.setView('angle');
+        s?.play(null, 1);
+        setDoneCards([]);
+        setPlan({ title: step.title, exercises: step.exercises });
+        await frame();
+        await frame();
+        if (!live()) return;
+        const box = rectOf(simRef.current);
+        const panel = panelRef.current;
+        if (box && panel) {
+          const dock = box.x + box.w - 16 - panelWidth(box);
+          // tow() is given where her HAND goes; she stands a little below and beside it
+          const grip = box.y + box.h - 12 - NEXT_BAR - 160;
+          const spoken = say(step.say);
+          await m.tow({ x: box.x + box.w - 30, y: grip }, { x: Math.max(box.x + 130, dock - 14), y: grip }, (hand) => {
+            // (Tailwind's translate-x-* sets the `translate` property, so follow her hand with the same one)
+            panel.style.transition = 'none';
+            panel.style.translate = `${Math.max(0, hand.x + 10 - dock)}px 0`;
+          });
+          if (!live()) return;
+          panel.style.transition = '';
+          panel.style.translate = '';
+          setPanelIn(true);
+          await spoken;
+        } else await say(step.say);
+      } else if (step.kind === 'exercise') {
+        setPanelIn(true);
+        setActive(step.index);
+        const spoken = say(step.say);
+        await m.perform(step.demo, 5200);
+        if (!live()) return;
+        await spoken;
+        if (live()) setDoneCards((d) => (d.includes(step.index) ? d : [...d, step.index]));
+      } else {
+        void m.perform('cheer', 1600);
+        await say(step.say);
+        if (live()) go('done');
+      }
+      if (live()) m.setIdle(true);
+    },
+    [say, go],
+  );
+
+  /** play step i, or wait for it (she thinks) when the server has not sent it yet */
+  const showStep = useCallback(
+    (i: number) => {
+      if (steps.current[i]) {
+        awaited.current = null;
+        void playStep(i);
+      } else if (streamOver.current) {
+        go('done');
+      } else {
+        awaited.current = i;
+        void melissa.current?.perform('think', 2500);
+      }
+    },
+    [playStep, go],
+  );
+
+  const onLine = useCallback(
+    (line: DebriefStreamLine) => {
+      if (line.type === 'step') {
+        steps.current.push(line.step);
+        setStepCount(steps.current.length);
+        const i = steps.current.length - 1;
+        // the first lines are fetched ahead; later ones as she gets near them
+        if (i <= 1 || i === atRef.current + 1) melissa.current?.prefetch(line.step.say);
+        if (awaited.current === i) showStep(i);
+      } else if (line.type === 'done' || line.type === 'error') {
+        streamOver.current = true;
+        if (awaited.current !== null && !steps.current[awaited.current]) {
+          awaited.current = null;
+          go('done');
+        }
+      }
+    },
+    [showStep, go],
+  );
+
+  const next = useCallback(() => {
+    if (stageRef.current !== 'debrief') return;
+    melissa.current?.stop();
+    showStep(atRef.current + 1);
+  }, [showStep]);
+
+  // ---------- the end of the walk ----------
   const finish = useCallback(async () => {
-    const c = capture.current;
-    go({ name: 'saving' });
-    const spoken = say(lines.done(person.name));
-    const { recording } = buildRecording(c.frames, { aspect: c.aspect, lifted: modelRef.current.startsWith('RTMPose'), limb: person.limb });
-    if (!recording || recording.duration < 5) {
-      go({ name: 'error', message: "I couldn't see your legs clearly enough to review that walk. Check that your feet stay in view and try again." });
+    const id = ++run.current;
+    go('wrap');
+    const spoken = say(lines.wrap(person.name));
+    const result = await cams.finishCapture();
+    if (run.current !== id) return;
+    if (!result.recording) {
+      await spoken;
+      if (run.current !== id) return;
+      go('ready');
+      void say(result.problem ?? "I couldn't see your legs clearly enough to review that walk. Let's try once more.", 'worry');
       return;
     }
-    try {
-      const [{ sessionId }] = await Promise.all([createSession(recording), spoken]);
-      navigate(`/live/debrief/${sessionId}`);
-    } catch (e) {
-      go({ name: 'error', message: `Your walk couldn't be saved (${e instanceof Error ? e.message : e}). Is the coach server running?` });
+    steps.current = [];
+    streamOver.current = false;
+    awaited.current = null;
+    atRef.current = -1;
+    setAt(-1);
+    setStepCount(0);
+    setShown(null);
+    setRecording(result.recording);
+    stream.current?.abort();
+    const abort = new AbortController();
+    stream.current = abort;
+    streamLiveDebrief(result.recording, { events: moments.current, signal: abort.signal, onLine }).catch((e: unknown) => {
+      if (!abort.signal.aborted) onLine({ type: 'error', message: e instanceof Error ? e.message : String(e) });
+    });
+    // while she says "let's look at it together" the cameras fold away and the replay grows
+    await Promise.all([spoken, sleep(900)]);
+    if (run.current !== id) return;
+    const box = rectOf(simRef.current);
+    if (box) await melissa.current?.setZone(landing(box), { hop: true });
+    if (run.current !== id) return;
+    setWhere('sim');
+    go('debrief');
+    if (streamOver.current && !steps.current.length) {
+      void say("I couldn't get my notes together just now. Let's walk again in a moment.", 'worry');
+      go('done');
+      return;
     }
-  }, [go, say, navigate, person]);
+    showStep(0);
+  }, [go, say, cams, person.name, onLine, showStep]);
 
+  // ---------- the 30 s walk ----------
   useEffect(() => {
-    if (stage.name !== 'capture') return;
+    if (stage !== 'walk') return;
+    const stopFrames = cams.onCaptureFrame((f) => watch.current.add(f));
     let lastCheck = 0;
+    let lastWorry = -99;
     const id = setInterval(() => {
-      const c = capture.current;
-      const video = videoRef.current;
-      const elapsed = Math.max(0, (video?.currentTime ?? 0) - c.t0);
-      if (elapsed >= CAPTURE_SECONDS) {
+      const t = cams.captureElapsed();
+      if (t >= CAPTURE_SECONDS) {
         clearInterval(id);
         void finish();
         return;
       }
-      setStage((s) => (s.name === 'capture' ? { name: 'capture', elapsed } : s));
-      stageRef.current = { name: 'capture', elapsed };
-
+      setElapsed(t);
       // safety first: worried words interrupt encouragement
-      if (elapsed - lastCheck >= 1) {
-        lastCheck = elapsed;
-        for (const e of c.watch.check(elapsed)) {
+      if (t - lastCheck >= 1) {
+        lastCheck = t;
+        for (const e of watch.current.check(t)) {
           if (e.kind === 'fall') {
             clearInterval(id);
-            setMoments((m) => [...m, e]);
-            go({ name: 'safety', event: e, elapsed });
+            moments.current.push(e);
+            run.current++;
+            go('safety');
             void say(lines.fall, 'worry');
             return;
           }
-          if (e.kind === 'lost') void say(lines.lost, 'worry');
-          else {
-            setMoments((m) => [...m, e]);
-            void say(e.kind === 'give-way' ? lines.giveWay : lines.stumble, 'worry');
-          }
+          if (e.kind !== 'lost') moments.current.push(e);
+          // one worried line at a time: a stumble and a give-way a second apart are the same scare
+          if (t - lastWorry < 7) continue;
+          lastWorry = t;
+          void say(e.kind === 'lost' ? lines.lost : e.kind === 'give-way' ? lines.giveWay : lines.stumble, 'worry');
           // a worried word takes the place of the next bit of encouragement
-          for (const d of lines.during) if (d.at > elapsed && d.at < elapsed + 5) c.said.add(d.at);
+          for (const d of lines.during) if (d.at > t && d.at < t + 5) saidDuring.current.add(d.at);
         }
       }
       for (const d of lines.during) {
-        if (elapsed >= d.at && !c.said.has(d.at)) {
-          c.said.add(d.at);
+        if (t >= d.at && !saidDuring.current.has(d.at)) {
+          saidDuring.current.add(d.at);
           void say(d.text);
         }
       }
     }, 200);
-    return () => clearInterval(id);
-  }, [stage.name, finish, go, say]);
+    return () => {
+      clearInterval(id);
+      stopFrames();
+    };
+  }, [stage, cams, finish, go, say]);
 
-  const stopCapture = () => {
-    go({ name: 'position' });
+  const stopWalk = () => {
+    run.current++;
+    cams.cancelCapture();
+    go('ready');
     void say(lines.stopped);
   };
 
-  // Space bar: start without a thumbs up (or stop a capture)
+  /** back to the cameras for another walk */
+  const again = useCallback(async () => {
+    run.current++;
+    stream.current?.abort();
+    melissa.current?.stop();
+    melissa.current?.pointAt(null);
+    melissa.current?.setIdle(true);
+    sim.current?.setFlare(null);
+    cams.cancelCapture();
+    setPlan(null);
+    setPanelIn(false);
+    setActive(null);
+    setShown(null);
+    setRecording(null);
+    go('ready');
+    const box = rectOf(homeRef.current);
+    if (box) await melissa.current?.setZone(box, { hop: true });
+    setWhere('home');
+    void say(lines.again);
+  }, [go, say, cams]);
+
+  // leaving the page: stop the stream and her voice
+  useEffect(
+    () => () => {
+      run.current++;
+      stream.current?.abort();
+    },
+    [],
+  );
+
+  // Space: hello, start without a thumbs up, next step
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || (e.target as HTMLElement)?.closest('button, input, select, textarea')) return;
-      if (stageRef.current.name === 'position') {
-        e.preventDefault();
-        startCountdown();
-      }
+      if (e.code !== 'Space' || e.repeat || (e.target as HTMLElement)?.closest('input, select, textarea')) return;
+      const s = stageRef.current;
+      if (s === 'idle') void startIntro();
+      else if (s === 'intro' || s === 'ready') void startCountdown();
+      else if (s === 'debrief') next();
+      else return;
+      e.preventDefault();
+      (document.activeElement as HTMLElement | null)?.blur?.();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [startCountdown]);
+  }, [startIntro, startCountdown, next]);
 
-  const current = [...said].reverse()[0];
+  const onTap = () => {
+    const s = stageRef.current;
+    if (s === 'idle') void startIntro();
+    else if (s === 'ready' && talking.current === 0) void say(pick(lines.reminders, Math.floor(Math.random() * 4)));
+    else if (talking.current === 0) void melissa.current?.perform('wave', 1200);
+  };
+
+  const prosthetic = person.limb?.side ?? null;
+  const level = person.limb?.level === 'transfemoral' ? 'above-knee' : 'below-knee';
+  const point = shown?.kind === 'point' ? shown : null;
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="flex items-center gap-4 px-4 pt-4 md:px-6 md:pt-6">
-        <BackButton />
-        <h1 className="text-xl font-semibold tracking-tight">30-second walk</h1>
-        <div className="ml-auto flex items-center gap-3 text-sm text-ink-soft">
-          <span>{voice === 'elevenlabs' ? 'Coach voice' : voice === 'browser' ? 'Browser voice' : 'Captions only'}</span>
-          <button
-            onClick={() => {
-              mutedRef.current = !muted;
-              setMuted(!muted);
-              if (!muted) hush();
-            }}
-            className="rounded-full border-2 border-tide px-3 py-1 font-medium text-ink transition hover:bg-tide-soft"
-          >
-            {muted ? 'Unmute' : 'Mute'}
-          </button>
+    <div className="relative flex h-full flex-col overflow-hidden md:flex-row">
+      {/* Melissa's side of the page: only background. She is drawn on a layer above everything. */}
+      <div ref={homeRef} className="h-[32%] shrink-0 md:h-full md:w-1/3" />
+
+      <div ref={columnRef} className="flex min-h-0 min-w-0 flex-1 flex-col p-3 md:p-5 md:pl-0">
+        {/* the two cameras: fold away when the walk is over */}
+        <div
+          className={`relative flex shrink-0 justify-center gap-3 transition-[height,opacity,margin] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${review ? 'pointer-events-none opacity-0' : 'mb-3 opacity-100'}`}
+          style={{ height: review ? 0 : camRow }}
+          aria-hidden={review}
+        >
+          <CameraTile index={0} cam={cams.cams[0]} videoRef={cams.videoRefs[0]} overlayRef={cams.overlayRefs[0]} className="h-full" />
+          <CameraTile index={1} cam={cams.cams[1]} videoRef={cams.videoRefs[1]} overlayRef={cams.overlayRefs[1]} className="h-full" />
+          <CameraOverlay stage={stage} count={count} elapsed={elapsed} checking={thumbs.phase === 'checking'} onStop={stopWalk} />
         </div>
-      </header>
 
-      <main className="grid min-h-0 flex-1 grid-cols-1 gap-4 p-4 md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] md:gap-6 md:p-6">
-        <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-4 md:gap-6">
-          <Panel label="Coach" className="flex flex-col gap-4 p-5">
-            <div className="relative h-56 shrink-0 overflow-hidden rounded-2xl">
-              <CoachAvatar ref={coach} fallback={fallbackSpeak} />
+        {/* the 3D body: live under the cameras, then the replay she talks over */}
+        <div ref={simRef} className="relative min-h-0 flex-1 overflow-hidden rounded-3xl bg-[#030806]">
+          <SimStage ref={sim} mode={review && recording ? 'replay' : 'live'} feed={cams.feed} recording={recording} prosthetic={prosthetic} level={level} className="absolute inset-0" />
+
+          {point && stage === 'debrief' && (
+            <div key={at} className="pointer-events-none absolute top-4 left-4 flex max-w-[60%] animate-rise-in items-center gap-3 rounded-2xl bg-white/10 px-4 py-2.5 text-white backdrop-blur-md [animation-duration:400ms]">
+              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${point.tone === 'positive' ? 'bg-emerald-400' : point.focus.flare === 2 ? 'bg-red-500' : 'bg-orange-400'}`} />
+              <span className="text-sm font-semibold">{point.title}</span>
+              {point.stat && (
+                <span className="text-sm text-white/75">
+                  {point.stat.label} <span className="font-semibold text-white">{point.stat.value}</span>
+                  {point.stat.delta && <span className="ml-1.5 rounded-full bg-white/15 px-2 py-0.5 text-xs">{point.stat.delta}</span>}
+                </span>
+              )}
             </div>
-            <div className="flex items-center gap-3">
-              <div>
-                <p className="font-semibold">Melissa</p>
-                <p className="text-sm text-ink-soft">Your walking coach</p>
-              </div>
-              <StagePill stage={stage} />
-            </div>
+          )}
 
-            <p className={`text-lg leading-relaxed ${current?.tone === 'worry' ? 'font-medium text-amber-700' : ''}`}>
-              {stage.name === 'setup' ? lines.hello(person.name) : stage.name === 'error' ? stage.message : (current?.text ?? lines.ready)}
-            </p>
-
-            {stage.name === 'setup' && (
-              <ol className="space-y-1.5 text-sm text-ink-soft">
-                <li>1. Stand a few steps back so the camera sees you head to toe.</li>
-                <li>2. Give a thumbs up when you're ready.</li>
-                <li>3. Walk back and forth at your usual pace for {CAPTURE_SECONDS} seconds.</li>
+          {(stage === 'debrief' || stage === 'done') && (
+            <div className="absolute bottom-4 left-0 flex animate-fade-in items-center justify-center gap-4 transition-[right] duration-300" style={{ right: panelIn ? panelWidth(simRect) + 16 : 0 }}>
+              <ol className="flex items-center gap-1.5" aria-label={`Step ${at + 1} of ${stepCount}`}>
+                {Array.from({ length: Math.max(stepCount, at + 1) }, (_, i) => (
+                  <li key={i} className={`h-1.5 rounded-full transition-all duration-300 ${i === at ? 'w-6 bg-white' : i < at ? 'w-1.5 bg-white/60' : 'w-1.5 bg-white/25'}`} />
+                ))}
               </ol>
-            )}
-
-            {stage.name === 'position' && (
-              <>
-                <ul className="flex flex-wrap gap-2">
-                  {position.checks.map((c) => (
-                    <li key={c.label} className={`rounded-full px-3 py-1 text-sm ${c.ok ? 'bg-tide-soft text-ink' : 'bg-amber-100 text-amber-900'}`}>
-                      {c.ok ? '✓' : '·'} {c.label}
-                    </li>
-                  ))}
-                </ul>
-                <ThumbsUpCard status={thumbs} />
-                <button onClick={startCountdown} className="self-start text-sm text-ink-soft underline underline-offset-4 hover:text-ink">
-                  Start without a thumbs up (Space)
+              {stage === 'debrief' ? (
+                <button onClick={next} className="rounded-full bg-white px-6 py-2.5 text-base font-semibold text-ink shadow-lg transition hover:bg-frost focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95">
+                  Next <span className="ml-1 text-xs font-normal text-ink-soft">Space</span>
                 </button>
-              </>
-            )}
-
-            {stage.name === 'countdown' && confirmed && <ThumbsUpCard status={confirmed} />}
-
-            {stage.name === 'capture' && (
-              <div className="flex flex-col gap-3">
-                <Progress elapsed={stage.elapsed} />
-                <div className="flex items-center gap-3">
-                  <button onClick={stopCapture} className="rounded-full border-2 border-tide px-4 py-1.5 text-sm font-medium transition hover:bg-tide-soft">
-                    Stop
-                  </button>
-                  {moments.length > 0 && <Moments moments={moments} />}
-                </div>
-              </div>
-            )}
-
-            {stage.name === 'safety' && (
-              <div className="flex flex-wrap gap-2">
-                <button onClick={() => go({ name: 'position' })} className="rounded-full bg-tide px-4 py-1.5 text-sm font-medium text-white transition hover:bg-ink">
-                  I'm okay, start over
+              ) : (
+                <button onClick={() => void again()} className="rounded-full bg-white px-6 py-2.5 text-base font-semibold text-ink shadow-lg transition hover:bg-frost focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95">
+                  Walk again
                 </button>
-                {stage.elapsed >= MIN_REVIEW_S && (
-                  <button onClick={() => void finish()} className="rounded-full border-2 border-tide px-4 py-1.5 text-sm font-medium transition hover:bg-tide-soft">
-                    Review what I walked
-                  </button>
-                )}
-              </div>
-            )}
+              )}
+            </div>
+          )}
 
-            {stage.name === 'saving' && <p className="text-sm text-ink-soft">Saving your walk and measuring your steps…</p>}
-
-            {stage.name === 'error' && (
-              <button onClick={() => go({ name: 'position' })} className="self-start rounded-full bg-tide px-4 py-1.5 text-sm font-medium text-white transition hover:bg-ink">
-                Try again
+          {stage === 'safety' && (
+            <div className="absolute inset-x-0 bottom-4 flex flex-wrap justify-center gap-3">
+              <button onClick={() => void again()} className="rounded-full bg-white px-5 py-2 text-sm font-semibold text-ink shadow-lg">
+                I'm okay, start over
               </button>
-            )}
-          </Panel>
-
-          <Panel label="Transcript" className="flex min-h-[160px] flex-col overflow-hidden">
-            <p className="px-5 pt-4 text-xs font-medium tracking-wider text-ink-soft uppercase">Transcript</p>
-            <ol className="min-h-0 flex-1 space-y-1 overflow-y-auto p-3">
-              {said.map((l, i) => (
-                <li key={i} className={`rounded-xl px-3 py-1.5 text-sm ${i === said.length - 1 ? 'bg-tide-soft' : ''} ${l.tone === 'worry' ? 'text-amber-800' : ''}`}>
-                  {l.text}
-                </li>
-              ))}
-              {!said.length && <li className="px-3 text-sm text-ink-soft">What the coach says appears here.</li>}
-            </ol>
-          </Panel>
+              {elapsed >= MIN_REVIEW_S && (
+                <button onClick={() => void finish()} className="rounded-full border-2 border-white/70 px-5 py-2 text-sm font-semibold text-white">
+                  Review what I walked
+                </button>
+              )}
+            </div>
+          )}
         </div>
+      </div>
 
-        <Panel label="Live feed" className="relative min-h-[50vh] overflow-hidden md:min-h-0">
-          <WebcamFeed onPose={onPose} onLive={onLive} onModel={onModel} videoRef={videoRef}>
-            <FeedOverlay stage={stage} thumbs={thumbs} />
-          </WebcamFeed>
-        </Panel>
-      </main>
+      {/* this week's plan: she drags it in from the right edge */}
+      {plan && (
+        <div
+          ref={panelRef}
+          className="fixed z-30 translate-x-[120vw] transition-transform duration-300 ease-out data-[in=true]:translate-x-0"
+          data-in={panelIn}
+          style={{ left: simRect.x + simRect.w - 16 - panelWidth(simRect), top: simRect.y + 16, width: panelWidth(simRect), height: Math.max(200, simRect.h - 32) }}
+        >
+          <PlanPanel title={plan.title} exercises={plan.exercises} active={active} done={doneCards} className="h-full w-full" />
+        </div>
+      )}
+
+      <Melissa ref={melissa} zone={zone} onTap={onTap} hint={stage === 'idle' ? 'Tap Melissa to say hello' : null} />
+
+      <div className="absolute top-3 left-3 z-40 flex items-center gap-2 md:top-5 md:left-5">
+        <BackButton />
+        <button
+          onClick={() => {
+            melissa.current?.setMuted(!muted);
+            setMuted(!muted);
+          }}
+          aria-pressed={muted}
+          className="rounded-full border-2 border-tide bg-canvas px-4 py-2 text-sm font-medium text-ink transition hover:bg-tide-soft"
+        >
+          {muted ? 'Unmute' : 'Mute'}
+        </button>
+      </div>
 
       {/* voice tuning: press "s" */}
-      <DevSettings onSpeak={(text) => void coach.current?.speak(text)} />
+      <DevSettings onSpeak={(text) => void melissa.current?.speak(text)} />
     </div>
   );
 }
 
 // ---------- pieces ----------
 
-function StagePill({ stage }: { stage: Stage }) {
-  const label: Record<Stage['name'], string> = {
-    setup: 'Camera off',
-    position: 'Getting ready',
-    countdown: 'Starting',
-    capture: 'Recording',
-    safety: 'Paused',
-    saving: 'Saving',
-    error: 'Stopped',
-  };
-  const live = stage.name === 'capture';
-  return (
-    <span className={`ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${live ? 'bg-red-100 text-red-800' : 'bg-panel-edge text-ink-soft'}`}>
-      {live && <span className="h-2 w-2 animate-pulse rounded-full bg-red-600" />}
-      {label[stage.name]}
-    </span>
-  );
-}
-
-const pct = (x: number) => `${Math.round(x * 100)}%`;
-
-const LOCAL_NAMES: Record<string, string> = {
-  Thumb_Up: 'thumbs up',
-  Thumb_Down: 'thumbs down',
-  Open_Palm: 'open palm',
-  Closed_Fist: 'closed fist',
-  Pointing_Up: 'pointing up',
-  Victory: 'peace sign',
-  ILoveYou: 'rock on',
-  None: 'no gesture',
-};
-
-/** what the thumbs-up check sees: the hand close-up, the on-device read and Gemini's answer */
-function ThumbsUpCard({ status }: { status: ThumbsUpStatus }) {
-  const { phase, crop, local, gemini, offline, confirmedBy } = status;
-  const heading =
-    phase === 'confirmed'
-      ? 'Thumbs up confirmed'
-      : phase === 'checking'
-        ? 'Checking your hand…'
-        : phase === 'hand-raised'
-          ? 'Hand raised'
-          : phase === 'not-yet'
-            ? 'Not a thumbs up yet'
-            : 'Waiting for a thumbs up';
-  return (
-    <div className={`flex items-center gap-4 rounded-2xl border p-3 ${phase === 'confirmed' ? 'border-tide bg-tide-soft' : 'border-panel-edge bg-canvas'}`}>
-      <div className="grid h-20 w-20 shrink-0 place-items-center overflow-hidden rounded-xl bg-ink text-3xl">
-        {crop ? <img src={crop} alt="Close-up of your raised hand" className="h-full w-full -scale-x-100 object-cover" /> : <span aria-hidden>👍</span>}
-      </div>
-      <div className="min-w-0 text-sm">
-        <p className="font-semibold">{heading}</p>
-        <p className="text-ink-soft">
-          Gemini:{' '}
-          {gemini
-            ? `${gemini.thumbsUp ? 'thumbs up' : gemini.seen} · ${pct(gemini.confidence)} · ${(gemini.ms / 1000).toFixed(1)} s`
-            : offline
-              ? 'unreachable, deciding on this device'
-              : phase === 'checking'
-                ? 'looking…'
-                : 'waiting for a raised hand'}
-        </p>
-        <p className="text-ink-soft">
-          On device: {local ? `${LOCAL_NAMES[local.gesture] ?? local.gesture.toLowerCase()}${local.score ? ` · ${pct(local.score)}` : ''}` : '—'}
-        </p>
-        {confirmedBy && <p className="text-xs text-ink-soft">Confirmed by {confirmedBy === 'gemini' ? 'Gemini' : 'the on-device recognizer'}</p>}
-      </div>
-    </div>
-  );
-}
-
-function Progress({ elapsed }: { elapsed: number }) {
-  const left = Math.max(0, Math.ceil(CAPTURE_SECONDS - elapsed));
-  return (
-    <div>
-      <div className="mb-1 flex justify-between text-sm text-ink-soft">
-        <span>Walking</span>
-        <span className="font-mono">{left} s left</span>
-      </div>
-      <div className="h-2 overflow-hidden rounded-full bg-panel-edge">
-        <div className="h-full rounded-full bg-tide transition-[width] duration-200" style={{ width: `${(elapsed / CAPTURE_SECONDS) * 100}%` }} />
-      </div>
-    </div>
-  );
-}
-
 const clock = (t: number) => `0:${String(Math.floor(t)).padStart(2, '0')}`;
 
-function Moments({ moments }: { moments: SafetyEvent[] }) {
-  return (
-    <ul className="flex flex-wrap gap-2">
-      {moments.map((m, i) => (
-        <li key={i} className="rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-900">
-          {m.kind === 'give-way' ? 'Knee gave way' : m.kind === 'stumble' ? 'Stumble' : 'Possible fall'} · {clock(m.t)}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function FeedOverlay({ stage, thumbs }: { stage: Stage; thumbs: ThumbsUpStatus }) {
-  let center: ReactNode = null;
-  if (stage.name === 'countdown') center = <span className="text-[9rem] leading-none font-bold text-white drop-shadow-lg">{stage.left}</span>;
-  if (stage.name === 'safety') center = <span className="rounded-2xl bg-amber-500/95 px-6 py-4 text-2xl font-semibold text-black">Are you okay?</span>;
-  if (stage.name === 'saving') center = <span className="rounded-2xl bg-black/60 px-6 py-4 text-xl text-white">Saving your walk…</span>;
+/** what sits over the camera row: the 3-2-1, the recording timer, the thumbs-up check */
+function CameraOverlay({ stage, count, elapsed, checking, onStop }: { stage: Stage; count: number; elapsed: number; checking: boolean; onStop: () => void }) {
   return (
     <div className="pointer-events-none absolute inset-0">
-      {center && <div className="absolute inset-0 grid place-items-center">{center}</div>}
-      {stage.name === 'capture' && (
+      {stage === 'countdown' && (
+        <div className="absolute inset-0 grid place-items-center">
+          <span key={count} className="animate-rise-in text-[9rem] leading-none font-bold text-white drop-shadow-[0_4px_24px_rgba(0,0,0,0.6)] [animation-duration:300ms]">
+            {count}
+          </span>
+        </div>
+      )}
+      {stage === 'walk' && (
         <>
-          <div className="absolute top-4 right-4 flex items-center gap-2 rounded-full bg-black/60 px-3 py-1.5 font-mono text-sm text-white">
+          <div className="absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/65 px-3.5 py-1.5 font-mono text-sm text-white backdrop-blur">
             <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" />
-            {clock(stage.elapsed)} / {clock(CAPTURE_SECONDS)}
+            {clock(elapsed)} / {clock(CAPTURE_SECONDS)}
           </div>
-          <div className="absolute inset-x-0 bottom-0 h-1.5 bg-white/20">
-            <div className="h-full bg-red-500 transition-[width] duration-200" style={{ width: `${(stage.elapsed / CAPTURE_SECONDS) * 100}%` }} />
+          <div className="absolute inset-x-6 bottom-3 h-1.5 overflow-hidden rounded-full bg-white/25">
+            <div className="h-full rounded-full bg-red-500 transition-[width] duration-200 ease-linear" style={{ width: `${(elapsed / CAPTURE_SECONDS) * 100}%` }} />
           </div>
+          <button onClick={onStop} className="pointer-events-auto absolute top-3 right-3 rounded-full bg-black/65 px-3.5 py-1.5 text-sm font-medium text-white backdrop-blur transition hover:bg-black/80">
+            Stop
+          </button>
         </>
       )}
-      {stage.name === 'position' && (
-        <div className="absolute right-4 bottom-16 rounded-full bg-black/60 px-4 py-2 text-sm text-white">
-          {thumbs.phase === 'checking' ? 'Checking your thumbs up…' : thumbs.phase === 'not-yet' ? 'Make it a thumbs up 👍' : 'Thumbs up to start 👍'}
-        </div>
+      {(stage === 'ready' || stage === 'intro') && checking && (
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 animate-fade-in rounded-full bg-black/65 px-4 py-1.5 text-sm text-white backdrop-blur [animation-duration:200ms]">Checking your thumbs up…</div>
       )}
     </div>
   );
