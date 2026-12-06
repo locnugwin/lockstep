@@ -1,22 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { cleanupClip, type Lm, type RawFrame } from '@/pose/cleanup'
+import type { Lm, RawFrame } from '@/pose/cleanup'
 import { drawPose } from '@/pose/drawPose'
 import type { Recording, Side } from '@/pose/landmarks'
 import { LandmarkSmoother } from '@/pose/oneEuro'
 import { SpikeGuard } from '@/pose/spikeGuard'
-import { fusedRecording, resampleFrames, type ViewTrack } from '@/pose/twoView'
+import { buildTwoCamRecording } from '@/pose/twoView'
 import { usePoseEstimator } from '@/pose/usePoseLandmarker'
+import { StreamRecorder, round4, saveDebug, sessionName, videoMime } from '@/pose/debugSession'
 
 const VIEWS = ['side', 'front'] as const
 type View = (typeof VIEWS)[number]
 type AboveKnee = 'none' | Side
 const FPS = 30
 const MAX_RECORD_SECONDS = 120
-/** frames whose knees/ankles are this unsure are dropped (walking in/out of frame) */
-const MIN_LEG_VIS = 0.35
 
 interface Props {
   onRecording: (rec: Recording) => void
+  /** dev server: the session folder the recording was saved to, once its videos are written */
+  onSaved?: (session: string) => void
 }
 
 const toLm = (p: { x: number; y: number; z: number; visibility?: number }): Lm => ({
@@ -34,7 +35,7 @@ const toLm = (p: { x: number; y: number; z: number; visibility?: number }): Lm =
  * On a Mac an iPhone shows up as a camera via Continuity Camera; Android phones need a
  * webcam app (Camo, DroidCam, Iriun).
  */
-export default function LiveTwoCam({ onRecording }: Props) {
+export default function LiveTwoCam({ onRecording, onSaved }: Props) {
   const model = usePoseEstimator('rtmpose')
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([])
   const [pick, setPick] = useState<Record<View, string>>({ side: '', front: '' })
@@ -43,6 +44,7 @@ export default function LiveTwoCam({ onRecording }: Props) {
   const [recording, setRecording] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [stats, setStats] = useState<{ fps: number; seen: Record<View, boolean>; recSec: number } | null>(null)
+  const [last, setLast] = useState<{ lagMs: number; saved: string | null } | null>(null)
   const sideVideo = useRef<HTMLVideoElement>(null)
   const frontVideo = useRef<HTMLVideoElement>(null)
   const sideCanvas = useRef<HTMLCanvasElement>(null)
@@ -55,6 +57,7 @@ export default function LiveTwoCam({ onRecording }: Props) {
     aspect: { side: 16 / 9, front: 16 / 9 },
     guards: { side: new SpikeGuard(), front: new SpikeGuard() },
     smooth: { side: new LandmarkSmoother(1.0, 8), front: new LandmarkSmoother(1.0, 8) },
+    recorders: null as Record<View, StreamRecorder> | null,
   })
 
   const findCameras = async () => {
@@ -116,22 +119,15 @@ export default function LiveTwoCam({ onRecording }: Props) {
     L.recording = false
     setRecording(false)
     const duration = performance.now() / 1000 - L.start
-    const tracks = {} as Record<View, ViewTrack>
-    for (const v of VIEWS) {
-      // both cameras share one clock: put them on the same 30 fps timeline
-      const grid = resampleFrames(L.frames[v], FPS, duration).map((f) => {
-        if (!f.img) return f
-        const legVis = [25, 26, 27, 28].reduce((s, i) => s + f.img![i].visibility, 0) / 4
-        return legVis < MIN_LEG_VIS ? { t: f.t, img: null, world: null } : f
-      })
-      const { frames } = cleanupClip(grid, L.aspect[v], {
-        labelTrust: 0.3,
-        limb: L.knee && { side: L.knee, level: 'transfemoral' },
-      })
-      tracks[v] = { frames: frames as RawFrame[], fps: FPS, aspect: L.aspect[v] }
-      L.frames[v] = []
-    }
-    const rec = fusedRecording(tracks.side, tracks.front, 0, L.knee)
+    const raw = L.frames
+    L.frames = { side: [], front: [] }
+    const { side, front, lag, recording: rec } = buildTwoCamRecording(raw, L.aspect, duration, L.knee, FPS)
+    // turn both cameras off: two live pose models + video encoders + the 3-D replay at once
+    // is more than some machines' GPUs handle (the page can lock up)
+    setStreams(null)
+    const tracks = { side, front }
+    const lagMs = Math.round((lag.offset * 1000) / FPS)
+    setLast({ lagMs, saved: null })
     if (import.meta.env.DEV)
       (window as unknown as { __locstepLiveTwoCam?: unknown }).__locstepLiveTwoCam = {
         duration,
@@ -139,7 +135,35 @@ export default function LiveTwoCam({ onRecording }: Props) {
       }
     if (rec) onRecording(rec)
     else setError('Not enough frames with your legs visible in both cameras. Check both views show you, then record again.')
-  }, [onRecording])
+
+    // dev server: keep the session (videos + tracking + 3D) for offline inspection
+    const recorders = L.recorders
+    L.recorders = null
+    if (import.meta.env.DEV) {
+      const session = sessionName()
+      const data = {
+        createdAt: Date.now(),
+        fps: FPS,
+        duration,
+        recStart: L.start,
+        videoStart: recorders ? { side: recorders.side.start, front: recorders.front.start } : null,
+        aspect: L.aspect,
+        prostheticKnee: L.knee ?? null,
+        lag: { frames: lag.offset, ms: lagMs, variation: lag.variation },
+        raw,
+        clean: { side: tracks.side.frames, front: tracks.front.frames },
+        recording: rec,
+      }
+      const uploads: Promise<unknown>[] = [saveDebug(session, 'session.json', JSON.stringify(data, round4))]
+      if (recorders)
+        for (const v of VIEWS)
+          uploads.push(recorders[v].stop().then(({ blob, ext }) => saveDebug(session, `${v}.${ext}`, blob)))
+      Promise.all(uploads).then(() => {
+        setLast({ lagMs, saved: session })
+        onSaved?.(session)
+      })
+    } else if (recorders) for (const v of VIEWS) void recorders[v].stop()
+  }, [onRecording, onSaved])
 
   // ---------- detection loop: both cameras each tick ----------
   useEffect(() => {
@@ -162,6 +186,8 @@ export default function LiveTwoCam({ onRecording }: Props) {
     let fps = 0
     let lastUi = 0
     const seen = { side: false, front: false }
+    // copy each frame, analyse the copy and draw it with its dots (see PoseTracker)
+    const frames = { side: document.createElement('canvas'), front: document.createElement('canvas') }
 
     const tick = async () => {
       if (stopped) return
@@ -176,11 +202,18 @@ export default function LiveTwoCam({ onRecording }: Props) {
           canvas.width = video.videoWidth
           canvas.height = video.videoHeight
         }
+        const frame = frames[v]
+        if (frame.width !== video.videoWidth || frame.height !== video.videoHeight) {
+          frame.width = video.videoWidth
+          frame.height = video.videoHeight
+        }
+        frame.getContext('2d')!.drawImage(video, 0, 0)
         const tCap = performance.now() / 1000
-        const r = await est.estimate(video, tCap * 1000, v)
+        const r = await est.estimate(frame, tCap * 1000, v)
         if (stopped) return
         const ctx = canvas.getContext('2d')!
         ctx.clearRect(0, 0, canvas.width, canvas.height)
+        ctx.drawImage(frame, 0, 0)
         seen[v] = !!r
         if (!r) continue
         const aspect = video.videoWidth / video.videoHeight
@@ -221,6 +254,12 @@ export default function LiveTwoCam({ onRecording }: Props) {
     L.frames = { side: [], front: [] }
     L.knee = aboveKnee === 'none' ? undefined : aboveKnee
     L.start = performance.now() / 1000
+    // dev: also record the raw camera videos, saved with the session for inspection
+    L.recorders = null
+    const mime = videoMime()
+    if (import.meta.env.DEV && streams && mime) {
+      L.recorders = { side: new StreamRecorder(streams.side, mime), front: new StreamRecorder(streams.front, mime) }
+    }
     L.recording = true
     setError(null)
     setRecording(true)
@@ -345,6 +384,14 @@ export default function LiveTwoCam({ onRecording }: Props) {
         ))}
       </div>
 
+      {last && !recording && (
+        <p className="text-xs text-white/50">
+          {last.lagMs === 0
+            ? 'No camera delay detected.'
+            : `Camera delay detected: front is ${Math.abs(last.lagMs)} ms ${last.lagMs > 0 ? 'behind' : 'ahead of'} side (corrected).`}
+          {last.saved && <> Saved to debug-sessions/{last.saved}</>}
+        </p>
+      )}
       {!multiOk && (
         <p className="text-sm text-amber-400">
           Two cameras need the RTMPose model, which didn't load (run "npm run models").

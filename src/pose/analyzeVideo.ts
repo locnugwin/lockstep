@@ -23,6 +23,27 @@ const seek = (video: HTMLVideoElement, t: number) =>
     video.currentTime = t
   })
 
+/**
+ * Browser-recorded WebM (MediaRecorder) has no duration in its header (video.duration is
+ * Infinity) until the player has seen the end: seek far past the end once to find it.
+ */
+export async function ensureDuration(video: HTMLVideoElement) {
+  if (video.readyState < 1) await new Promise((r) => video.addEventListener('loadedmetadata', r, { once: true }))
+  if (Number.isFinite(video.duration)) return
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      if (!Number.isFinite(video.duration)) return
+      video.removeEventListener('durationchange', done)
+      video.removeEventListener('seeked', done)
+      resolve()
+    }
+    video.addEventListener('durationchange', done)
+    video.addEventListener('seeked', done)
+    video.currentTime = 1e7
+  })
+  await seek(video, 0)
+}
+
 const breathe = () => new Promise((r) => setTimeout(r, 0))
 
 /**
@@ -38,6 +59,7 @@ export async function analyzeVideo(
   opts: AnalyzeOptions,
 ): Promise<{ frames: RawFrame[]; lastTimestampMs: number }> {
   video.pause()
+  await ensureDuration(video)
   estimator.reset()
   await estimator.setThorough?.(true)
   try {

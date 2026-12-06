@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Grid, OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
-import { LEG, LM, kneeFlexion, type Point, type Recording, type Side } from '@/pose/landmarks'
+import { LEG, LM, kneeFlexion, type Recording, type Side } from '@/pose/landmarks'
+import { toSceneFrames, type SceneFrame } from '@/pose/sceneFrames'
+import { gaitMetrics } from '@/pose/gaitMetrics'
 
 
 // ---------------------------------------------------------------------------
@@ -166,7 +168,56 @@ export default function LegReplay3D({ recording, focus = null, compact = false, 
       </div>
       )}
 
+<<<<<<< HEAD
       <KneeChart recording={recording} clock={clock} band={band} highlight={highlight} />
+=======
+      <KneeChart recording={recording} clock={clock} />
+      <GaitNumbers recording={recording} prosthetic={prosthetic === 'none' ? null : prosthetic} />
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Gait numbers (what the coach agent gets), from clean walking stretches only
+// ---------------------------------------------------------------------------
+const GAIT_LABELS: [key: string, label: string, unit: string][] = [
+  ['cadence', 'Cadence', 'steps/min'],
+  ['walkingSpeed', 'Speed', 'm/s'],
+  ['stepLengthSI', 'Step length difference', '%'],
+  ['stanceTimeSI', 'Stance time difference', '%'],
+  ['swingTimeSI', 'Swing time difference', '%'],
+  ['prostheticStancePct', 'Time standing on prosthesis', '% of stride'],
+  ['stepTimeCV', 'Step timing variability', '%'],
+  ['trunkLeanForwardDeg', 'Forward trunk lean', '°'],
+]
+
+function GaitNumbers({ recording, prosthetic }: { recording: Recording; prosthetic: Side | null }) {
+  const g = useMemo(() => gaitMetrics(recording, prosthetic), [recording, prosthetic])
+  const rows = GAIT_LABELS.filter(([k]) => g.values[k as keyof typeof g.values])
+  return (
+    <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 text-xs">
+      <div className="mb-2 flex items-center gap-3 text-white/50">
+        <span className="uppercase tracking-wider">Gait numbers</span>
+        <span>{g.steps} clean steps (turns and unreliable stretches left out)</span>
+      </div>
+      {rows.length === 0 ? (
+        <p className="text-white/40">Not enough clean walking to measure: walk a few steps straight across the side camera.</p>
+      ) : (
+        <div className="grid grid-cols-2 gap-x-6 gap-y-1 sm:grid-cols-4">
+          {rows.map(([k, label, unit]) => {
+            const v = g.values[k as keyof typeof g.values]!
+            return (
+              <div key={k} className="flex flex-col" title={`confidence ${Math.round(v.confidence * 100)}%`}>
+                <span className="text-white/40">{label}</span>
+                <span className={v.confidence < 0.5 ? 'text-white/50' : 'text-white'}>
+                  {v.value.toFixed(k === 'walkingSpeed' ? 2 : 0)} <span className="text-white/40">{unit}</span>
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+>>>>>>> 9716f13c439a202a4fa3539b9a900055bd85cdaa
     </div>
   )
 }
@@ -174,93 +225,6 @@ export default function LegReplay3D({ recording, focus = null, compact = false, 
 // ---------------------------------------------------------------------------
 // Data prep
 // ---------------------------------------------------------------------------
-interface SceneFrame {
-  t: number
-  p: THREE.Vector3[]
-}
-
-const FOOT = {
-  left: [LM.L_HEEL, LM.L_TOE],
-  right: [LM.R_HEEL, LM.R_TOE],
-} as const
-/** a foot must be this much lower (m) than the planted one to take over as the planted foot */
-const CONTACT_SWITCH = 0.012
-/** fastest plausible travel speed (m/s): larger jumps are tracking glitches */
-const MAX_SPEED = 3
-
-function gaussianSmooth(v: number[], sigma: number) {
-  const r = Math.ceil(sigma * 3)
-  return v.map((_, i) => {
-    let s = 0
-    let w = 0
-    for (let k = -r; k <= r; k++) {
-      const x = v[i + k]
-      if (x === undefined) continue
-      const g = Math.exp(-(k * k) / (2 * sigma * sigma))
-      s += x * g
-      w += g
-    }
-    return s / w
-  })
-}
-
-/**
- * Scene-space frames (y up). Feet are kept in contact with the floor: every frame the lowest
- * heel/toe is put on the ground (so the hips bob as in real walking, instead of the feet
- * floating). With `travel`, the planted foot is pinned in place and the body moves over it,
- * so the skeleton walks forward through space instead of on a treadmill.
- */
-function toSceneFrames(rec: Recording, travel: boolean): SceneFrame[] {
-  const conv = (pt: Point) => new THREE.Vector3(pt[0], -pt[1], -pt[2])
-  const frames = rec.frames.map((f) => ({ t: f.t, p: f.world.map(conv) }))
-  if (!frames.length) return frames
-
-  // 1. ground contact: lowest foot point on the floor (lightly smoothed against jitter)
-  const lowest = frames.map((f) => Math.min(...[...FOOT.left, ...FOOT.right].map((i) => f.p[i].y)))
-  const floor = gaussianSmooth(lowest, 1.2)
-  frames.forEach((f, i) => f.p.forEach((v) => (v.y -= floor[i])))
-  if (!travel) return frames
-
-  // 2. which foot is planted: the lower one, with hysteresis so it doesn't flicker
-  const height = (f: SceneFrame, side: Side) => Math.min(f.p[FOOT[side][0]].y, f.p[FOOT[side][1]].y)
-  let planted: Side = height(frames[0], 'left') <= height(frames[0], 'right') ? 'left' : 'right'
-  const plantedAt = frames.map((f) => {
-    const other: Side = planted === 'left' ? 'right' : 'left'
-    if (height(f, other) < height(f, planted) - CONTACT_SWITCH) planted = other
-    return planted
-  })
-
-  // 3. root motion: the body moves by however much the planted foot slid relative to the hips
-  const anchor = (f: SceneFrame, side: Side, out: THREE.Vector3) =>
-    out.addVectors(f.p[FOOT[side][0]], f.p[FOOT[side][1]]).multiplyScalar(0.5)
-  const a = new THREE.Vector3()
-  const b = new THREE.Vector3()
-  const rx = [0]
-  const rz = [0]
-  for (let i = 1; i < frames.length; i++) {
-    const side = plantedAt[i - 1]
-    anchor(frames[i - 1], side, a)
-    anchor(frames[i], side, b)
-    let dx = a.x - b.x
-    let dz = a.z - b.z
-    const max = MAX_SPEED * Math.max(1 / 60, frames[i].t - frames[i - 1].t)
-    const d = Math.hypot(dx, dz)
-    if (d > max) {
-      dx *= max / d
-      dz *= max / d
-    }
-    rx.push(rx[i - 1] + dx)
-    rz.push(rz[i - 1] + dz)
-  }
-  frames.forEach((f, i) =>
-    f.p.forEach((v) => {
-      v.x += rx[i]
-      v.z += rz[i]
-    }),
-  )
-  return frames
-}
-
 /** Interpolated landmark positions at time t, written into `out`. */
 function sample(frames: SceneFrame[], t: number, out: THREE.Vector3[]) {
   if (frames.length === 0) return out
@@ -463,14 +427,20 @@ const PYLON: Profile = (f) => {
   r = lerp(r, 0.031, smooth(0.86, 1, f))
   return [r, r]
 }
-const MIDFOOT: Profile = (f) => [lerp(0.031, 0.042, f), lerp(0.033, 0.025, f)]
+/** the leg's last bit, ankle down into the top of the foot, closing inside it */
+const ANKLE_END: Profile = (f) => {
+  const r = lerp(0.032, 0.026, f) * cap(f)
+  return [r, r]
+}
+/** foot, heel to ball: rounded heel, widening toward the ball of the foot [width, height] */
+const REARFOOT: Profile = (f) => {
+  const c = Math.sqrt(Math.sin((Math.PI / 2) * Math.min(1, f / 0.3)))
+  return [lerp(0.03, 0.046, f) * c, lerp(0.04, 0.032, f) * c]
+}
+/** foot, ball to toe tip: flatter and narrowing to a rounded toe */
 const FOREFOOT: Profile = (f) => {
   const c = cap(f)
-  return [lerp(0.042, 0.032, f) * c, lerp(0.025, 0.014, f) * c]
-}
-const HEEL: Profile = (f) => {
-  const c = cap(f)
-  return [0.03 * c, lerp(0.032, 0.024, f) * c]
+  return [lerp(0.046, 0.032, f) * c, lerp(0.032, 0.015, f) * c]
 }
 const PELVIS: Profile = (f) => {
   const c = Math.sqrt(Math.max(0, 1 - (2 * f - 1) ** 6))
@@ -632,15 +602,19 @@ const lat = new THREE.Vector3()
 const fwd = new THREE.Vector3()
 const hipMid = new THREE.Vector3()
 const shMid = new THREE.Vector3()
-const midfoot = new THREE.Vector3()
+const footAxis = new THREE.Vector3()
+const footUp = new THREE.Vector3()
 const heelPt = new THREE.Vector3()
+const ballPt = new THREE.Vector3()
+const toePt = new THREE.Vector3()
+const ankleEnd = new THREE.Vector3()
 const pelvisA = new THREE.Vector3()
 const pelvisB = new THREE.Vector3()
 const spineTop = new THREE.Vector3()
 
 class LaserRig implements RigHandle {
   readonly group = new THREE.Group()
-  private readonly legs: Record<Side, { main: LaserTube; heel: LaserTube }>
+  private readonly legs: Record<Side, { main: LaserTube; foot: LaserTube }>
   private readonly pelvis: LaserTube
   private readonly spine: LaserTube
   private readonly joints: THREE.Points | null = null
@@ -653,8 +627,13 @@ class LaserRig implements RigHandle {
       return t
     }
     const leg = (side: Side) => ({
+<<<<<<< HEAD
       main: tube([14, 14, 5, 6], [THIGH, prosthetic === side ? PYLON : SHIN, MIDFOOT, FOREFOOT], highlight === side ? HIGHLIGHT : LASER[side]),
       heel: tube([5], [HEEL], highlight === side ? HIGHLIGHT : LASER[side]),
+=======
+      main: tube([14, 14, 4], [THIGH, prosthetic === side ? PYLON : SHIN, ANKLE_END], LASER[side]),
+      foot: tube([8, 7], [REARFOOT, FOREFOOT], LASER[side]),
+>>>>>>> 9716f13c439a202a4fa3539b9a900055bd85cdaa
     })
     this.legs = { left: leg('left'), right: leg('right') }
     this.pelvis = tube([12], [PELVIS], '#3dd68c')
@@ -706,13 +685,22 @@ class LaserRig implements RigHandle {
     let k = 0
     for (const side of ['left', 'right'] as const) {
       const l = LEG[side]
-      // mid-foot: 45% from heel to toe, slightly raised, so the foot arches down from the ankle
-      midfoot.lerpVectors(p[l.heel], p[l.toe], 0.45)
-      midfoot.y += 0.015
-      this.legs[side].main.update([p[l.hip], p[l.knee], p[l.ankle], midfoot, p[l.toe]], lat)
-      heelPt.copy(p[l.heel])
-      heelPt.y += 0.012
-      this.legs[side].heel.update([p[l.ankle], heelPt], lat)
+      // foot: along the sole from heel to toe, lifted by its own thickness; "up" is the
+      // foot's own (toward the ankle), so it tilts with the foot at heel strike / push-off
+      footAxis.subVectors(p[l.toe], p[l.heel])
+      const footLen = footAxis.length()
+      footAxis.normalize()
+      footUp.subVectors(p[l.ankle], p[l.heel])
+      footUp.addScaledVector(footAxis, -footUp.dot(footAxis))
+      if (footUp.lengthSq() < 1e-8) footUp.copy(Y_AXIS)
+      footUp.normalize()
+      heelPt.copy(p[l.heel]).addScaledVector(footUp, 0.038).addScaledVector(footAxis, -0.01)
+      ballPt.lerpVectors(p[l.heel], p[l.toe], 0.62).addScaledVector(footUp, 0.03)
+      toePt.copy(p[l.toe]).addScaledVector(footUp, 0.016).addScaledVector(footAxis, Math.min(0.02, footLen * 0.08))
+      this.legs[side].foot.update([heelPt, ballPt, toePt], lat)
+      // the leg ends at the ankle and blends down into the top of the foot
+      ankleEnd.lerpVectors(heelPt, ballPt, 0.35).lerp(p[l.ankle], 0.45)
+      this.legs[side].main.update([p[l.hip], p[l.knee], p[l.ankle], ankleEnd], lat)
       if (this.jointPos) for (const j of JOINTS) this.jointPos.setXYZ(k++, p[l[j]].x, p[l[j]].y, p[l[j]].z)
     }
     if (this.jointPos) this.jointPos.needsUpdate = true
@@ -723,7 +711,7 @@ class LaserRig implements RigHandle {
     this.spine.dispose()
     for (const s of ['left', 'right'] as const) {
       this.legs[s].main.dispose()
-      this.legs[s].heel.dispose()
+      this.legs[s].foot.dispose()
     }
     if (this.joints) {
       this.joints.geometry.dispose()
@@ -858,7 +846,7 @@ function KneeChart({
   const W = 1000
   const H = 160
   const PAD = 28
-  const { paths, maxY } = useMemo(() => {
+  const { paths, maxY, unsure } = useMemo(() => {
     const series = (['left', 'right'] as const).map((side) =>
       recording.frames.map((f) => [f.t, kneeFlexion(f.world, side)] as const),
     )
@@ -871,7 +859,16 @@ function KneeChart({
         .map(([t, v], i) => `${i ? 'L' : 'M'}${x(t).toFixed(1)},${y(v).toFixed(1)}`)
         .join(''),
     )
-    return { paths, maxY }
+    // stretches where one camera saw the walker face-on: angles there are unreliable
+    const unsure: [number, number][] = []
+    recording.frames.forEach((f, i) => {
+      if (!f.lowConfidence) return
+      const last = unsure[unsure.length - 1]
+      const prev = recording.frames[i - 1]
+      if (last && prev?.lowConfidence) last[1] = x(f.t)
+      else unsure.push([x(f.t), x(f.t)])
+    })
+    return { paths, maxY, unsure }
   }, [recording])
 
   const head = useRef<SVGLineElement>(null)
@@ -897,8 +894,16 @@ function KneeChart({
         <span className="flex items-center gap-1">
           <span className="h-2 w-2 rounded-full" style={{ background: highlight === 'right' ? HIGHLIGHT : LASER.right }} /> Right
         </span>
+        {unsure.length > 0 && (
+          <span className="flex items-center gap-1" title="Your legs were partly out of frame, or one camera saw you face-on or turning: knee angles here can't be measured reliably">
+            <span className="h-2 w-3 rounded-sm bg-white/15" /> Unreliable (turning, or legs cut off)
+          </span>
+        )}
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="h-40 w-full" preserveAspectRatio="none">
+        {unsure.map(([a, b]) => (
+          <rect key={a} x={a} width={Math.max(2, b - a)} y={PAD / 2} height={H - PAD} fill="rgba(255,255,255,0.07)" />
+        ))}
         {[0, 0.5, 1].map((f) => {
           const y = H - PAD - f * (H - PAD * 2)
           return (

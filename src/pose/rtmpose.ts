@@ -2,6 +2,7 @@ import * as ort from 'onnxruntime-web'
 import type { Lm } from './cleanup'
 import { appearanceHistogram, legAsymmetry } from './appearance'
 import { MIN_SUBJECT_HEIGHT, type Candidate } from './subjectTrack'
+import { clipTorso, imageTorso } from './scale'
 
 /**
  * RTMPose (Halpe-26: body + heel/big-toe/small-toe) running in the browser via
@@ -31,6 +32,27 @@ export const RTM_MODELS = {
 export type RtmDetector = keyof typeof RTM_MODELS.det
 
 const DET_SCORE = 0.5
+/**
+ * Offline analysis runs the person detector every this many frames (boxes follow each
+ * person's pose in between). Every 3rd frame is ~40% faster but measured worse on ProGait
+ * (37 clips): knee 80.4 -> 77.5%, ankle 86.2 -> 83.7%, glitch frames 23 -> 134. So: every frame.
+ */
+const ALL_DET_EVERY = 1
+
+/** box around a pose's confident keypoints (+10% each side), or null if the pose is junk */
+function boxFromPose(kpts: [number, number][], scores: number[]): Box | null {
+  const good = kpts.filter((_, i) => scores[i] > 0.3)
+  if (good.length < 6) return null
+  const xs = good.map((p) => p[0])
+  const ys = good.map((p) => p[1])
+  const x1 = Math.min(...xs)
+  const x2 = Math.max(...xs)
+  const y1 = Math.min(...ys)
+  const y2 = Math.max(...ys)
+  const padX = (x2 - x1) * 0.1
+  const padY = (y2 - y1) * 0.1
+  return [x1 - padX, y1 - padY, x2 + padX, y2 + padY]
+}
 const DET_NMS = 0.45
 const POSE_W = 192
 const POSE_H = 256
@@ -40,7 +62,7 @@ const MEAN = [123.675, 116.28, 103.53]
 const STD = [58.395, 57.12, 57.375]
 
 /** Halpe-26 index → MediaPipe-33 index */
-const HALPE_TO_MP: [number, number][] = [
+export const HALPE_TO_MP: [number, number][] = [
   [0, 0], [1, 2], [2, 5], [3, 7], [4, 8],
   [5, 11], [6, 12], [7, 13], [8, 14], [9, 15], [10, 16],
   [11, 23], [12, 24], [13, 25], [14, 26], [15, 27], [16, 28],
@@ -84,6 +106,11 @@ export class RtmPose {
   private tracks = new Map<string, { lastBox: Box | null; framesSinceDet: number }>()
   /** run the detector at least every N frames (in between, follow the last pose's box) */
   detEvery = 10
+  /**
+   * Offline analysis (estimateAll): run the detector every N frames and, in between, pose
+   * each person in a box around their previous pose (see ALL_DET_EVERY).
+   */
+  private allTrack = { boxes: [] as Box[], framesSinceDet: Infinity }
   /** the last inference started, so release() never frees a session mid-run */
   private running: Promise<unknown> = Promise.resolve()
   private released = false
@@ -137,6 +164,7 @@ export class RtmPose {
 
   reset() {
     this.tracks.clear()
+    this.allTrack = { boxes: [], framesSinceDet: Infinity }
   }
 
   private trackState(stream: string) {
@@ -197,20 +225,7 @@ export class RtmPose {
     const img = toMp(kpts, scores, W, H)
 
     // 3. next frame's box from this pose (confident keypoints), unless the pose is junk
-    const good = kpts.filter((_, i) => scores[i] > 0.3)
-    if (good.length >= 6) {
-      const xs = good.map((p) => p[0])
-      const ys = good.map((p) => p[1])
-      const x1 = Math.min(...xs)
-      const x2 = Math.max(...xs)
-      const y1 = Math.min(...ys)
-      const y2 = Math.max(...ys)
-      const padX = (x2 - x1) * 0.1
-      const padY = (y2 - y1) * 0.1
-      st.lastBox = [x1 - padX, y1 - padY, x2 + padX, y2 + padY]
-    } else {
-      st.lastBox = null
-    }
+    st.lastBox = boxFromPose(kpts, scores)
     return { img, box }
   }
 
@@ -224,12 +239,23 @@ export class RtmPose {
   }
 
   private async estimateAllImpl(source: CanvasImageSource, W: number, H: number, max: number): Promise<Candidate[]> {
-    // people far in the background can't be the gait subject (see MIN_SUBJECT_HEIGHT): skip them
-    const boxes = (await this.detect(source, W, H)).filter((b) => (b[3] - b[1]) / H >= MIN_SUBJECT_HEIGHT).slice(0, max)
+    const tr = this.allTrack
+    let boxes: Box[]
+    if (tr.boxes.length === 0 || tr.framesSinceDet >= ALL_DET_EVERY - 1) {
+      // people far in the background can't be the gait subject (see MIN_SUBJECT_HEIGHT): skip them
+      boxes = (await this.detect(source, W, H)).filter((b) => (b[3] - b[1]) / H >= MIN_SUBJECT_HEIGHT).slice(0, max)
+      tr.framesSinceDet = 0
+    } else {
+      boxes = tr.boxes
+      tr.framesSinceDet++
+    }
+    tr.boxes = []
     const out: Candidate[] = []
     for (const box of boxes) {
       const { kpts, scores, crop } = await this.runPose(source, box)
       const img = toMp(kpts, scores, W, H)
+      const next = boxFromPose(kpts, scores)
+      if (next && (next[3] - next[1]) / H >= MIN_SUBJECT_HEIGHT) tr.boxes.push(next)
       // colour histogram from the crop the pose model just saw (full-resolution pixels)
       const rgb = (x: number, y: number): [number, number, number] | null => {
         if (x < 0 || y < 0 || x >= W || y >= H) return null
@@ -422,11 +448,10 @@ function nms(boxes: Box[], scores: number[], thr: number): Box[] {
  *  - front/back view (hips far apart in the image): image x is left/right, so it goes to z.
  *  In between (turning round) the two blend smoothly instead of snapping.
  */
-export function liftToWorld(img: Lm[], aspect: number, facing: 1 | -1 = 1): Lm[] {
+export function liftToWorld(img: Lm[], aspect: number, facing: 1 | -1 = 1, torsoLen?: number): Lm[] {
   const ux = (p: Lm) => p.x * aspect
   const hip = { x: (ux(img[23]) + ux(img[24])) / 2, y: (img[23].y + img[24].y) / 2 }
-  const sh = { x: (ux(img[11]) + ux(img[12])) / 2, y: (img[11].y + img[12].y) / 2 }
-  const torso = Math.max(1e-3, Math.hypot(sh.x - hip.x, sh.y - hip.y))
+  const torso = torsoLen ?? imageTorso(img, aspect)
   const m = 0.5 / torso
   const hipWidth = Math.abs(ux(img[23]) - ux(img[24])) / torso // ~0.1 side view, ~0.5+ frontal
   const frontal = Math.min(1, Math.max(0, (hipWidth - 0.2) / 0.25))
@@ -466,8 +491,9 @@ export function liftClip(imgs: (Lm[] | null)[], aspect: number): (Lm[] | null)[]
   let cur: 1 | -1 = 1
   const firstDecided = facing.find((v) => v !== 0)
   if (firstDecided) cur = firstDecided > 0 ? 1 : -1
+  const torso = clipTorso(imgs, aspect)
   return imgs.map((p, i) => {
     if (facing[i] !== 0) cur = facing[i] > 0 ? 1 : -1
-    return p ? liftToWorld(p, aspect, cur) : null
+    return p ? liftToWorld(p, aspect, cur, torso[i]) : null
   })
 }

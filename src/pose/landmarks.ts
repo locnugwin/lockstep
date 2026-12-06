@@ -38,6 +38,12 @@ export interface PoseFrame {
   t: number
   /** MediaPipe world landmarks: metres, origin at hip centre, y down. */
   world: Point[]
+  /**
+   * Joint angles are unreliable here: the legs were partly out of frame, or (one camera
+   * only) the walker faced the camera or turned, so the knee bend lay along the camera's
+   * line of sight and couldn't be measured.
+   */
+  lowConfidence?: boolean
 }
 
 export interface Recording {
