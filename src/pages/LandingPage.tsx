@@ -25,7 +25,7 @@ function Accent({ children }: { children: string }) {
 
 export default function LandingPage() {
   return (
-    <main className="relative flex h-full flex-col items-center justify-center overflow-hidden px-6 font-display font-medium">
+    <main className="relative flex h-full flex-col items-center justify-center overflow-hidden px-6 pb-[30vh] font-display font-medium">
       <h1 className="w-full max-w-2xl">
         <Logo className="h-auto w-full overflow-visible" />
       </h1>
@@ -59,7 +59,8 @@ export default function LandingPage() {
 
 // ---------------------------------------------------------------------------
 // Melissa has the run of the page: she leaps in a couple of seconds after it loads, then hops
-// about, points at things, plays with the letters and buttons, shows off her moves, and says
+// about, points at things, plays with the letters and buttons (now and then jumping on a letter
+// until it is flat, then letting it spring back), shows off her moves, and says
 // something in her speech bubble now and then (no voice here: nobody has pressed anything yet).
 // ---------------------------------------------------------------------------
 
@@ -81,6 +82,7 @@ const LINES = {
   ],
   letter: ['Boing!', 'I like this one.', 'Nice and sturdy.', 'Do you think it minds?', 'Look at it go!'],
   leg: ["Now that's a good-looking leg.", 'We could be twins!', 'Great alignment on this one.'],
+  squish: ['Oops. It bounces right back.', 'Springy!', 'Good as new.', 'Sorry, letter.'],
   word: ['Together. My favourite word.', 'Together is better.'],
   live: ['Press this one and we can walk together.', "This one's my favourite button.", 'Come on, let us step together!'],
   assess: ['Got a video of your walk? This one is for you.', "I'll take a look at any walk you bring me."],
@@ -105,7 +107,49 @@ function boop(el: Element) {
   else el.animate([{ transform: 'scale(1) rotate(0deg)' }, { transform: 'scale(1.12) rotate(-4deg)' }, { transform: 'scale(0.96) rotate(3deg)' }, { transform: 'scale(1.04) rotate(-1deg)' }, { transform: 'scale(1) rotate(0deg)' }], { duration: 700, easing: ease });
 }
 
+/** how flat (and how wide) a letter is after each of her bounces on it */
+const SQUASH = [
+  [1, 1],
+  [1.05, 0.76],
+  [1.1, 0.52],
+  [1.22, 0.1],
+] as const;
+const scaled = ([x, y]: readonly [number, number]) => `scale(${x}, ${y})`;
+
 const viewport = (): PageRect => ({ x: 0, y: 0, w: window.innerWidth, h: window.innerHeight });
+
+/** one box round several things */
+const around = (els: Element[]): PageRect | null => {
+  if (!els.length) return null;
+  const boxes = els.map((el) => el.getBoundingClientRect());
+  const x0 = Math.min(...boxes.map((b) => b.left));
+  const y0 = Math.min(...boxes.map((b) => b.top));
+  return { x: x0, y: y0, w: Math.max(...boxes.map((b) => b.right)) - x0, h: Math.max(...boxes.map((b) => b.bottom)) - y0 };
+};
+
+/** what a thing she points at belongs to: she keeps off all of it (the wordmark, the line, both buttons) */
+const groupOf = (el: Element): PageRect => {
+  const nav = el.closest('nav');
+  return (nav ? around([...nav.children]) : null) ?? boxOf(el.closest('svg, p') ?? el);
+};
+
+/**
+ * Somewhere to stand at the side of the page, clear of the title, the line under it and the
+ * buttons down the middle (a narrow window has no sides: then the bottom corners).
+ */
+const sideSpot = (): { x: number; y: number } => {
+  const area = viewport();
+  const middle = around([...document.querySelectorAll('main h1, main p, main nav > *')]);
+  const edge = 80;
+  const left = (middle?.x ?? area.w * 0.3) - 110;
+  const right = (middle ? middle.x + middle.w : area.w * 0.7) + 110;
+  const bands: [number, number][] = [];
+  if (left > edge) bands.push([edge, left]);
+  if (right < area.w - edge) bands.push([right, area.w - edge]);
+  if (!bands.length) return { x: Math.random() < 0.5 ? edge : area.w - edge, y: area.h * 0.94 };
+  const [lo, hi] = pick(bands);
+  return { x: rand(lo, hi), y: rand(area.h * 0.5, area.h * 0.95) };
+};
 
 function Mascot() {
   const melissa = useRef<MelissaHandle>(null);
@@ -130,8 +174,8 @@ function Mascot() {
           spot.y = b.top + b.height * 0.45;
           return spot;
         },
-        // she keeps off the whole wordmark (or row of buttons, or line) and reaches in with her hand
-        { avoid: () => boxOf(el.closest('svg, nav, p') ?? el) },
+        // she keeps off the whole wordmark (or both buttons, or the line) and reaches in with her hand
+        { avoid: () => groupOf(el) },
       );
       await wait(rand(2600, 3400));
       boop(el);
@@ -141,6 +185,31 @@ function Mascot() {
       boop(el);
       await wait(rand(900, 1500));
       m.pointAt(null);
+    };
+
+    /** the lamp gag: she jumps on a letter, bounces it flatter three times, hops off, and it springs back */
+    const squish = async (m: MelissaHandle, el: Element) => {
+      const mine: Animation[] = [];
+      await m.stomp(
+        () => (alive ? boxOf(el) : null),
+        (n) => {
+          const from = SQUASH[Math.min(n - 1, 3)];
+          const to = SQUASH[Math.min(n, 3)];
+          // each landing drives it a little past where it settles
+          const deep: [number, number] = [to[0] + 0.03, Math.max(0.06, to[1] - 0.08)];
+          mine.push(el.animate([{ transform: scaled(from) }, { transform: scaled(deep), offset: 0.45 }, { transform: scaled(to) }], { duration: n >= 3 ? 160 : 240, easing: 'ease-out', fill: 'forwards' }));
+        },
+      );
+      await sleep(220);
+      for (const a of mine) a.cancel();
+      if (mine.length) el.animate([{ transform: scaled(SQUASH[3]) }, { transform: 'scale(0.9, 1.3)', offset: 0.4 }, { transform: 'scale(1.06, 0.9)', offset: 0.65 }, { transform: 'scale(0.98, 1.05)', offset: 0.85 }, { transform: 'scale(1, 1)' }], { duration: 720, easing: 'ease-out' });
+      if (!alive) throw new Error('left');
+      if (Math.random() < 0.5) void m.speak(pick(LINES.squish));
+      await wait(700);
+      // and back out of the way
+      const away = sideSpot();
+      await m.goTo(away.x, away.y);
+      if (!alive) throw new Error('left');
     };
 
     const show = async () => {
@@ -156,23 +225,29 @@ function Mascot() {
       setZone(full);
       void m.perform('wave', 1500);
       await m.speak(pick(LINES.hello));
-      await wait(500);
+      await wait(400);
+      // from here on she keeps to the sides, out of the way of the title and the buttons
+      const first = sideSpot();
+      await m.goTo(first.x, first.y);
+      if (!alive) return;
 
       // a shuffled round of things to do, again and again, never the same twice running
       let last = '';
       for (;;) {
-        const round = ['thing', 'move', 'thing', 'say', 'move', 'thing', 'roam', 'move'].sort(() => Math.random() - 0.5);
+        const round = ['thing', 'move', 'squish', 'thing', 'say', 'move', 'thing', 'roam', 'move'].sort(() => Math.random() - 0.5);
         for (const what of round) {
           if (what === last && what !== 'thing') continue;
           last = what;
           const things = [...document.querySelectorAll('[data-boop]')];
-          const area = viewport();
+          const spot = sideSpot();
+          const letters = things.filter((t) => (t as HTMLElement).dataset.boop === 'letter');
           if (what === 'thing' && things.length) await play(m, pick(things));
+          else if (what === 'squish' && letters.length) await squish(m, pick(letters));
           else if (what === 'move') {
-            await m.goTo(rand(area.w * 0.08, area.w * 0.92), rand(area.h * 0.45, area.h * 0.96));
+            await m.goTo(spot.x, spot.y);
             if (!alive) return;
             await m.perform(pick(MOVES));
-          } else if (what === 'roam') await m.goTo(rand(area.w * 0.08, area.w * 0.92), rand(area.h * 0.4, area.h * 0.96));
+          } else if (what === 'roam') await m.goTo(spot.x, spot.y);
           else if (what === 'say') await m.speak(pick(LINES.idle));
           await wait(rand(350, 1100));
         }
