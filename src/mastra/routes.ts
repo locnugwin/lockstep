@@ -63,7 +63,8 @@ const safetyEventSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('fall'), t: time }),
   z.object({ kind: z.literal('lost'), t: time }),
 ]);
-const liveDebriefSchema = z.object({ recording: recordingSchema, events: z.array(safetyEventSchema).max(50).optional() });
+// focus 'swing-outs': the review leaves knee buckles out (the judges' demo)
+const liveDebriefSchema = z.object({ recording: recordingSchema, events: z.array(safetyEventSchema).max(50).optional(), focus: z.enum(['all', 'swing-outs']).optional() });
 
 // The live debrief has to keep talking: if the model has not finished a step this soon after
 // being asked, or goes quiet for this long mid-stream, the rest comes from templates.
@@ -197,7 +198,7 @@ export const coachRoutes = [
               const { session, gait } = analyzeSession(recording, { limb, plan });
               marks.analysed = Date.now() - started;
               const id = newSessionId();
-              const anchors = pickAnchors({ gait, session, events: body.data.events });
+              const anchors = pickAnchors({ gait, session, events: body.data.events, focus: body.data.focus });
               assembler = new DebriefAssembler({ anchors, session, plan, firstName: profile?.firstName ?? null });
 
               // ask the model before anything else waits on the disk: its first words are what the person is waiting for

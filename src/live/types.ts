@@ -1,5 +1,5 @@
 import type { RefObject } from 'react';
-import type { BodyPart, DebriefSide, ExerciseMove } from '@/coach/liveDebriefTypes';
+import type { BodyPart, CorrectedMoment, DebriefSide, ExerciseMove } from '@/coach/liveDebriefTypes';
 import type { Lm, RawFrame } from '@/pose/cleanup';
 import type { Recording } from '@/pose/landmarks';
 import type { LivePoseFeed } from '@/pose/liveLift';
@@ -101,7 +101,7 @@ export interface SimHandle {
    * replay: show the same walk done right (each knee buckle held firm, each swing-out brought
    * straight through) as a second body beside the walker's own, in step with it; or hide it
    */
-  setCompare(on: boolean): void;
+  setCompare(on: boolean, moment?: CorrectedMoment | null): void;
   /** where a body part is on the page right now (null before the body is drawn) */
   project(part: BodyPart, side: DebriefSide | null): PagePoint | null;
 }

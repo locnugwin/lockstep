@@ -37,7 +37,7 @@ export const getDebrief = (id: string, fresh = false) =>
  */
 export async function streamLiveDebrief(
   recording: Recording,
-  opts: { events?: SafetyEvent[]; signal?: AbortSignal; onLine: (line: DebriefStreamLine) => void },
+  opts: { events?: SafetyEvent[]; focus?: 'all' | 'swing-outs'; signal?: AbortSignal; onLine: (line: DebriefStreamLine) => void },
 ): Promise<void> {
   const res = await fetch('/coach/live-debrief', {
     method: 'POST',
@@ -45,6 +45,7 @@ export async function streamLiveDebrief(
     body: JSON.stringify({
       recording: { frames: recording.frames, duration: recording.duration, createdAt: recording.createdAt },
       events: opts.events ?? [],
+      focus: opts.focus ?? 'all',
     }),
     signal: opts.signal,
   });
