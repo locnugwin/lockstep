@@ -39,7 +39,7 @@ const recordingSchema = z.object({
 // Melissa's voice. Any ElevenLabs voice id works; ELEVENLABS_VOICE_ID overrides this one.
 // Flash is the low-latency model: a short line comes back in well under a second.
 const VOICE_ID = process.env.ELEVENLABS_VOICE_ID ?? 'TMYsyMESG0dSanUpS1g6';
-const VOICE_MODEL = process.env.ELEVENLABS_MODEL_ID ?? process.env.ELEVENLABS_MODEL ?? 'eleven_flash_v2_5';
+const VOICE_MODEL = process.env.ELEVENLABS_MODEL_ID ?? process.env.ELEVENLABS_MODEL ?? 'eleven_v3_conversational';
 
 // A line to speak. The voice, model and tuning are optional overrides, set from the
 // developer settings on /live (press "s"); without them the defaults above apply.
@@ -94,6 +94,17 @@ function runDebrief(mastra: Mastra, sessionId: string): Promise<Debrief> {
     inFlight.set(sessionId, p);
   }
   return p;
+}
+
+/**
+ * A line as it is sent to the voice: the person's name respelled the way they say it (the voice
+ * reads "Loc" as "lock" one time and "lowk" the next; captions keep the real spelling).
+ */
+async function aloud(text: string): Promise<string> {
+  const profile = await coachStore.getProfile(DEMO_USER_ID).catch(() => null);
+  if (!profile?.saidAs || !profile.firstName) return text;
+  const name = profile.firstName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return text.replace(new RegExp(`\\b${name}\\b`, 'g'), profile.saidAs);
 }
 
 // ElevenLabs voice; without ELEVENLABS_API_KEY the browser speaks with its own voice instead
@@ -308,7 +319,8 @@ export const coachRoutes = [
         const where = body.error.issues[0]?.path.join('.') || 'body';
         return c.json({ error: `Expected { text } of 1 to 600 characters, plus optional voice options (problem: ${where})` }, 400);
       }
-      const { text, voiceId, modelId, voiceSettings } = body.data;
+      const { voiceId, modelId, voiceSettings } = body.data;
+      const text = await aloud(body.data.text);
       try {
         const audio = await elevenlabs.textToSpeech.stream(
           voiceId ?? VOICE_ID,
@@ -380,7 +392,7 @@ export const coachRoutes = [
       try {
         // imported here so the client is only created when the key is set
         const { elevenlabs } = await import('./elevenlabs');
-        const audio = await elevenlabs.textToSpeech.convert(VOICE_ID, { text: body.data.text, modelId: VOICE_MODEL, outputFormat: 'mp3_44100_128' });
+        const audio = await elevenlabs.textToSpeech.convert(VOICE_ID, { text: await aloud(body.data.text), modelId: VOICE_MODEL, outputFormat: 'mp3_44100_128' });
         return new Response(audio, { headers: { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' } });
       } catch (e) {
         c.get('mastra').getLogger().error(`TTS failed: ${e}`);

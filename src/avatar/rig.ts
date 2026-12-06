@@ -10,6 +10,12 @@
  *
  * She is drawn in her own units with the ground at y = 90 and x = 0 down her middle. Parts
  * are found by `data-av`.
+ *
+ * Every `AvatarRig` avatar has a shadow and the nested jump > tilt > squash groups. Hands, a
+ * face, eyes and a mouth are driven when they are there. Whatever else a character has (a tail,
+ * a cap, a jaw, a propeller) is its own business: its animator is handed a RigFrame each frame,
+ * moves those parts itself, and can pose the body and hands in return. `act` starts one of a
+ * character's own named moves, which its animator plays out (src/avatar/characters).
  */
 
 import type { MelissaMove, PagePoint, PageRect } from '@/live/types';
@@ -96,7 +102,7 @@ type HandState = {
 };
 
 type Move = MelissaMove | 'wiggle' | 'dust' | 'look' | 'tiptoe';
-type Act = 'none' | 'move' | 'goto' | 'leap' | 'tow';
+type Act = 'none' | 'move' | 'goto' | 'leap' | 'tow' | 'bars' | 'stomp';
 
 /** how long each move takes when not told otherwise (seconds), and how many times it repeats */
 const MOVES: Record<Move, [number, number]> = {
@@ -152,6 +158,23 @@ const STEP_H = 30;
 /** how far from her middle the pulling hand holds on, and how far below it her foot is */
 const TOW_X = 100;
 const TOW_Y = 138;
+/**
+ * The parallel bars, drawn in a three-quarter view (see Melissa.tsx): the far rail sits up the
+ * screen and a touch smaller, the near rail down the screen and a touch bigger, and she walks
+ * the floor line between them. Each rail's floor line (in her units from the walkway), its
+ * scale, and how high the rails are.
+ */
+export const BAR_FAR_Y = -26;
+export const BAR_FAR_K = 0.93;
+export const BAR_NEAR_Y = 22;
+export const BAR_NEAR_K = 1.03;
+export const BAR_RAIL = 128;
+/** the far side sits this much to the right of the near side, in all (the slant of the view) */
+export const BAR_SLANT = 16;
+/** how far in from a rail's end its posts stand */
+export const BAR_POST = 18;
+/** she walks between two spots this far in from the rail ends: just inside the posts, and clear of the zone's edge */
+const BAR_MOUTH = 40;
 
 export class MelissaRig {
   /** the spot on the page under her foot */
@@ -296,6 +319,49 @@ export class MelissaRig {
   private towTotal = 1;
   private readonly towAt: PagePoint = { x: 0, y: 0 };
 
+  // the parallel bars: where they stand, and her walk through them
+  private barX = 0;
+  private barY = 0;
+  private barS = 1;
+  private barL = 300;
+  private barDir = 1;
+  private barFrom = 0;
+  private barSteps = 5;
+  private barStride = 50;
+  private barBeat = 0.36;
+  private barPace = 1;
+  private barStage = 0;
+  // and how far up they are: shown or not, the posts' height, the rails' drop, the whole thing's fade
+  private barsOn = false;
+  private barsQuick = false;
+  private barsDrawn = false;
+  private barPop = 0;
+  private barPost = 0;
+  private vBarPost = 0;
+  private barDrop = -50;
+  private vBarDrop = 0;
+  private barRailIn = 0;
+  private barFade = 0;
+  private handBack = false;
+
+  // jumping on something: the thing, where she is in the gag, and the two ballistic hops (on and off)
+  private stompFn: (() => PageRect | null) | null = null;
+  private stompLand: ((n: number) => void) | null = null;
+  private stompN = 3;
+  private stompStage = 0;
+  private stompCount = 0;
+  private stompDown = false;
+  private stompDone = false;
+  private stompFloor = 0;
+  private stompX0 = 0;
+  private stompY0 = 0;
+  private stompX1 = 0;
+  private stompTop0 = 0;
+  private stompG = 0;
+  private stompV = 0;
+  private stompT = 1;
+  private shadowDim = 1;
+
   private readonly parts: {
     root: SVGGElement;
     air: SVGGElement;
@@ -313,6 +379,16 @@ export class MelissaRig {
     eyeAt: [number, number][];
     smile: SVGElement;
     open: SVGEllipseElement;
+    /** hands that are behind her body for now (the one on the far rail) are drawn in here */
+    back: SVGGElement;
+    barsFar: SVGGElement;
+    barsNear: SVGGElement;
+    barShadow: SVGEllipseElement;
+    barPosts: SVGGElement[];
+    barRails: SVGGElement[];
+    barSpans: SVGRectElement[];
+    barEnds: SVGGElement[];
+    barGrip: SVGElement;
   };
   private readonly hands: Record<Side, HandState>;
 
@@ -344,6 +420,15 @@ export class MelissaRig {
       }),
       smile: q('smile'),
       open: q('open'),
+      back: q('back'),
+      barsFar: q('bars-far'),
+      barsNear: q('bars-near'),
+      barShadow: q('bar-shadow'),
+      barPosts: [...layer.querySelectorAll<SVGGElement>('[data-av="bar-post"]')],
+      barRails: [...layer.querySelectorAll<SVGGElement>('[data-av="bar-rail"]')],
+      barSpans: [...layer.querySelectorAll<SVGRectElement>('[data-bar-span]')],
+      barEnds: [...layer.querySelectorAll<SVGGElement>('[data-bar-end]')],
+      barGrip: q('bar-grip'),
     };
     const hand = (side: Side): HandState => {
       const s = side === 'l' ? -1 : 1;
@@ -394,6 +479,8 @@ export class MelissaRig {
    */
   zone(zone: PageRect, how: 'quiet' | 'walk' | 'leap'): Promise<void> {
     if (how === 'quiet') {
+      // the bars would be left standing in the wrong place
+      if (this.act === 'bars') this.cancel();
       // keep her place in the zone as it moves or stretches under her
       const fx = (this.x - this.ax0) / Math.max(1, this.ax1 - this.ax0);
       const fy = (this.y - this.fy0) / Math.max(1, this.ay1 - this.fy0);
@@ -453,7 +540,7 @@ export class MelissaRig {
 
   /** `avoid` gives the page box of the whole thing the target is on, for her to stand clear of */
   pointAt(target: (() => PagePoint | null) | null, avoid: (() => PageRect | null) | null = null) {
-    if (target && this.actIdle) this.cancel();
+    if (target && (this.actIdle || this.act === 'bars' || this.act === 'stomp')) this.cancel();
     if (!target && this.pointFn) this.idleAt = this.t + 0.5;
     this.pointFn = target;
     this.avoidFn = target ? avoid : null;
@@ -486,6 +573,81 @@ export class MelissaRig {
     return started;
   }
 
+  /**
+   * Show the walk: parallel bars pop up on the floor of her zone and she walks their length and
+   * back, a hand on each rail. Resolves when the bars have folded away (or a newer order cuts in).
+   */
+  walkBars(ms?: number): Promise<void> {
+    const started = this.begin('bars');
+    // the walkway runs along the floor line she is already on, so she never has to cross a rail to get in
+    const low = this.zy + this.zh - 42 * this.base;
+    this.barY = clamp(this.y, Math.min(this.fy0, low), Math.max(this.fy0, low));
+    const sc = (this.barS = this.base * this.depth(this.barY));
+    this.barL = clamp(this.zw - 128, 190, 560) / sc;
+    this.barX = this.zx + this.zw / 2;
+    // in at the nearer end
+    this.barDir = this.x <= this.barX ? 1 : -1;
+    const walk = this.barL - 2 * BAR_MOUTH;
+    this.barFrom = this.barX - (this.barDir * walk * sc) / 2;
+    // small careful steps at an easy walking cadence
+    this.barSteps = clamp(Math.round(walk / 46), 3, 7);
+    this.barStride = walk / this.barSteps;
+    this.barBeat = clamp(2.1 / this.barSteps, 0.3, 0.42);
+    const usual = 0.9 + 0.35 + 2 * this.barSteps * this.barBeat + 0.38 + 0.8 + 0.4;
+    this.barPace = ms === undefined ? 1 : clamp((ms / 1000 - 0.9) / (usual - 0.9), 0.4, 3);
+    this.barStage = 0;
+    this.destX = this.barFrom;
+    this.destY = this.barY;
+
+    // stand the bars up from nothing
+    this.barsOn = true;
+    this.barsQuick = false;
+    this.barPop = 0;
+    this.barPost = this.vBarPost = this.vBarDrop = this.barRailIn = 0;
+    this.barDrop = -50;
+    const half = this.barL / 2;
+    for (const span of this.parts.barSpans) {
+      span.setAttribute('x', String(-half));
+      span.setAttribute('width', String(this.barL));
+    }
+    for (const end of this.parts.barEnds) {
+      const side = Number(end.dataset.barEnd);
+      // a rail end is drawn for the left and mirrored for the right; a board just sits under its posts
+      end.setAttribute('transform', end.dataset.barAt === 'board' ? `translate(${side * (half - BAR_POST)} 0)` : `translate(${side * half} 0) scale(${-side} 1)`);
+    }
+    this.parts.barShadow.setAttribute('rx', String(half + 14));
+    return started;
+  }
+
+  /**
+   * Jump on something, Luxo-lamp style: pogo over beside it, one leap onto the middle of its
+   * top, `bounces` weighty bounces (`onLand(n)` on the frame of each landing, n from 1), a
+   * pleased pause, and a hop off to the side with more room. The box is read every frame, so
+   * she rides it down as it is squashed. Resolves once she is off it.
+   */
+  stomp(target: () => PageRect | null, onLand: (n: number) => void, bounces = 3): Promise<void> {
+    const started = this.begin('stomp');
+    this.stompFn = target;
+    this.stompLand = onLand;
+    this.stompN = this.reduced ? 1 : clamp(Math.round(bounces), 1, 8);
+    this.stompStage = 0;
+    this.stompCount = 0;
+    this.stompDone = false;
+    // she comes at it from her own floor line, and goes back down to it afterwards
+    this.stompFloor = clamp(this.y, this.fy0, this.ay1);
+    const box = this.stompBox();
+    if (!box) return started;
+    const cx = box.x + box.w / 2;
+    const off = box.w / 2 + 118 * this.base;
+    const side = this.x < cx ? -1 : 1;
+    let x = clamp(cx + side * off, this.ax0, this.ax1);
+    // no room on her side of it: come from the other
+    if (Math.abs(x - cx) < box.w / 2 + 30 * this.base) x = clamp(cx - side * off, this.ax0, this.ax1);
+    this.destX = x;
+    this.destY = this.stompFloor;
+    return started;
+  }
+
   setIdle(on: boolean) {
     this.idle = on;
     if (!on && this.actIdle) this.cancel();
@@ -515,6 +677,10 @@ export class MelissaRig {
   dispose() {
     this.cancel();
     this.pointFn = null;
+    // leave the drawing as it was found, for whoever builds the next rig on it
+    this.setHandBack(false);
+    this.barFade = 0;
+    this.parts.barsFar.style.display = this.parts.barsNear.style.display = 'none';
   }
 
   // ---------------------------------------------------------------- frame
@@ -552,7 +718,8 @@ export class MelissaRig {
       this.destX = clamp(this.destX, this.ax0, this.ax1);
       this.destY = clamp(this.destY, this.ay0, this.ay1);
     }
-    if (this.act !== 'leap') this.scale += (this.base * this.depth(this.y) - this.scale) * ease(6, dt);
+    // (up on something she is stomping she keeps her size: it is not further away, just higher)
+    if (this.act !== 'leap' && !(this.act === 'stomp' && this.stompStage > 1)) this.scale += (this.base * this.depth(this.y) - this.scale) * ease(6, dt);
 
     this.travel(dt);
 
@@ -708,10 +875,25 @@ export class MelissaRig {
     this.y += c.oy * this.scale;
     c.ox = c.oy = c.shadowY = 0;
     c.spin = 0;
+    if (this.act === 'stomp') {
+      // cut short while up on the thing: she drops back to her floor line
+      const drop = this.stompStage > 1 ? this.stompFloor - this.y : 0;
+      if (drop > 4) {
+        c.air += drop / this.scale;
+        this.y = this.destY = this.stompFloor;
+      }
+      this.stompFn = this.stompLand = null;
+    }
     this.falling = c.air > 2 && this.hop !== 2;
     if (this.act !== 'goto') this.halt();
     this.heavy = false;
     this.towFn = null;
+    if (this.barsOn) {
+      // cut short: the bars go at once
+      this.barsOn = false;
+      this.barsQuick = true;
+    }
+    this.setHandBack(false);
     this.act = 'none';
     this.actIdle = false;
     this.idleAt = this.t + rand(0.5, 1.2);
@@ -752,7 +934,382 @@ export class MelissaRig {
       this.lookAt(this.destX + this.face * 200, this.destY - 150 * this.scale);
       if (this.arrived) this.cancel();
     } else if (this.act === 'leap') this.runLeap();
+    else if (this.act === 'bars') this.runBars();
+    else if (this.act === 'stomp') this.runStomp();
     else this.runTow();
+  }
+
+  /** the box of the thing being stomped, or null (and the act is over) if it has gone */
+  private stompBox(): PageRect | null {
+    let box: PageRect | null = null;
+    try {
+      box = this.stompFn ? this.stompFn() : null;
+    } catch {
+      // the page took it away
+    }
+    if (box && Number.isFinite(box.x + box.y + box.w + box.h)) return box;
+    this.cancel();
+    return null;
+  }
+
+  /**
+   * A hop that gains `rise` px (negative: a drop) and peaks `over` px above the higher end: works out
+   * the throw and the pull for a clean parabola over 0–1, and how long it should take to look real.
+   */
+  private stompArc(rise: number, over: number) {
+    const peak = Math.max(rise, 0) + over;
+    // height(u) = v·u − g·u²/2, with height(1) = rise and a top of `peak`
+    const g = 2 * (2 * peak - rise + 2 * Math.sqrt(peak * (peak - rise)));
+    this.stompG = g;
+    this.stompV = rise + g / 2;
+    this.stompT = clamp(0.8 * Math.sqrt(g / (GRAVITY * this.scale)), 0.36, 0.9);
+  }
+
+  private stompNext() {
+    this.stompStage++;
+    this.actT = 0;
+  }
+
+  /** The gag itself; see stomp(). */
+  private runStomp() {
+    const box = this.stompBox();
+    if (!box) return;
+    const p = this.tp;
+    const { l, r } = this.hands;
+    const s = this.scale;
+    const T = this.actT;
+    const cx = box.x + box.w / 2;
+    const top = box.y;
+    const d = this.face;
+    if (this.stompStage === 0) {
+      // over to beside it
+      this.lookAt(cx, top);
+      if (!this.arrived) return;
+      this.face = cx >= this.x ? 1 : -1;
+      this.stompNext();
+    } else if (this.stompStage === 1) {
+      // wind up, eyes on the top of it
+      const v = T / (this.reduced ? 0.16 : 0.28);
+      const c = smooth(v * 1.3);
+      p.ext -= 38 * c;
+      p.squash += 0.1 * c;
+      p.tilt -= d * 6 * c;
+      this.put(l, -76 - d * 14, 42, c);
+      this.put(r, 76 - d * 14, 42, c);
+      this.lookAt(cx, top);
+      if (v >= 1) {
+        this.stompX0 = this.x;
+        this.stompY0 = this.y;
+        this.stompTop0 = top;
+        this.stompArc(this.y - top, (this.reduced ? 22 : 74) * s);
+        this.vExt += 240;
+        this.stompNext();
+      }
+    } else if (this.stompStage === 2) {
+      // one clean arc onto the middle of its top (following it, should it move meanwhile)
+      const u = Math.min(1, T / this.stompT);
+      this.x = this.destX = mix(this.stompX0, cx, u);
+      this.y = this.destY = this.stompY0 - (this.stompV * u - (this.stompG * u * u) / 2) + (top - this.stompTop0) * u;
+      const fall = smooth((u - 0.45) / 0.5);
+      p.ext += mix(12, -6, fall);
+      p.squash -= 0.08 * (1 - fall);
+      p.tilt += d * mix(9, -4, fall);
+      p.toe = 14;
+      this.put(l, -100, mix(-44, 4, fall), 1);
+      this.put(r, 100, mix(-44, 4, fall), 1);
+      this.lookAt(cx, top);
+      if (u >= 1) {
+        this.touchdown(cx, top, 1.1);
+        this.stompNext();
+      }
+    } else if (this.stompStage === 3) {
+      // the bounces: a deliberate crouch, straight up, and down hard, each a little harder than the last
+      this.x = this.destX = cx;
+      this.y = this.destY = top;
+      const n = this.stompCount + 1;
+      const k = this.reduced ? 0.5 : 0.85 + 0.15 * n;
+      const WIND = 0.17;
+      const AIR = 0.33;
+      // the first one waits a moment for the landing to settle
+      const t = T - (n === 1 ? 0.2 : 0);
+      this.put(l, -96, 14, 1);
+      this.put(r, 96, 14, 1);
+      if (t < 0) {
+        this.eyes(d * 1.5, 5);
+      } else if (t < WIND) {
+        const c = smooth(t / WIND);
+        p.ext -= 30 * k * c;
+        p.squash += 0.11 * k * c;
+        this.eyes(d * 1.5, 5);
+        this.stompDown = false;
+      } else if (this.reduced) {
+        // no bouncing: one firm press
+        if (!this.stompDown) this.landed(1);
+        p.ext -= 26 * (1 - smooth((t - WIND) / 0.3));
+        this.eyes(d * 1.5, 5);
+        if (t > WIND + 0.36) this.stompNext();
+      } else if (!this.stompDown) {
+        const u = Math.min(1, (t - WIND) / AIR);
+        p.air = (54 + 12 * Math.min(n, 4)) * 4 * u * (1 - u);
+        // tall on the way up, leaning over it and looking down on the way back
+        const fall = smooth((u - 0.5) * 2);
+        p.ext += mix(11, -4, fall);
+        p.squash -= 0.07 * (1 - fall);
+        p.lean += d * 7 * fall;
+        p.toe = 12 * Math.sin(Math.PI * u);
+        this.put(l, -100, mix(-18, 10, fall), 1);
+        this.put(r, 100, mix(-18, 10, fall), 1);
+        this.eyes(d * 1.5, mix(1, 5.5, fall));
+        if (u >= 1) {
+          this.touchdown(cx, top, k);
+          this.landed(n);
+        }
+      } else {
+        this.eyes(d * 1.5, 5);
+        if (t >= WIND + AIR + 0.05) {
+          this.stompCount = n;
+          this.actT = 0;
+          if (n >= this.stompN) this.stompNext();
+        }
+      }
+    } else if (this.stompStage === 4) {
+      // standing on the flattened thing: a look down at it, then a pleased one at you, hands on hips
+      this.x = this.destX = cx;
+      this.y = this.destY = top;
+      const v = T / 0.45;
+      const proud = smooth((v - 0.35) / 0.25);
+      this.put(l, -60, 35, proud);
+      this.put(r, 60, 35, proud);
+      if (v < 0.5) this.eyes(d * 1.5, 5.5);
+      else {
+        this.eyes(0, 0.5);
+        p.happy = 1;
+      }
+      if (v >= 1) {
+        // off to the side with more room, down to her own floor line
+        const side = cx - this.zx >= this.zx + this.zw - cx ? -1 : 1;
+        this.stompX0 = cx;
+        this.stompY0 = top;
+        this.stompX1 = clamp(cx + side * (box.w / 2 + 112 * this.base), this.ax0, this.ax1);
+        this.face = this.stompX1 >= cx ? 1 : -1;
+        this.stompArc(top - this.stompFloor, (this.reduced ? 10 : 26) * s);
+        this.stompNext();
+      }
+    } else if (this.stompStage === 5) {
+      // a light hop off
+      const WIND = 0.1;
+      if (T < WIND) {
+        this.x = this.destX = cx;
+        this.y = this.destY = top;
+        p.ext -= 14 * smooth(T / WIND);
+        p.happy = 1;
+        return;
+      }
+      const u = Math.min(1, (T - WIND) / this.stompT);
+      this.x = this.destX = mix(this.stompX0, this.stompX1, u);
+      this.y = this.destY = this.stompY0 - (this.stompV * u - (this.stompG * u * u) / 2);
+      p.ext += 6;
+      p.tilt += this.face * mix(7, -3, u);
+      p.toe = 12;
+      p.happy = 1;
+      this.put(l, -98, -20, 1);
+      this.put(r, 98, -20, 1);
+      // her foot is clear of it: the page can let it spring back
+      if (!this.stompDone && (Math.abs(this.x - cx) > box.w / 2 + 24 * s || u > 0.6)) {
+        this.stompDone = true;
+        this.resolve();
+      }
+      if (u >= 1) {
+        this.x = this.destX = this.stompX1;
+        this.y = this.destY = this.stompFloor;
+        this.vExt -= 300;
+        this.vSquash += 2.4;
+        this.vTilt -= this.face * 50;
+        this.happyUntil = this.t + 0.9;
+        this.stompNext();
+      }
+    } else if (T > 0.16) this.cancel();
+  }
+
+  /** her foot is down on the thing: plant it there and take the knock */
+  private touchdown(cx: number, top: number, k: number) {
+    this.x = this.destX = cx;
+    this.y = this.destY = top;
+    this.tp.air = 0;
+    this.vExt -= 330 * k;
+    this.vSquash += 2.8 * k;
+    this.stompDown = true;
+  }
+
+  /** tell the page, on the frame of the landing */
+  private landed(n: number) {
+    this.stompDown = true;
+    try {
+      this.stompLand?.(n);
+    } catch {
+      // the page's squash is its own business
+    }
+  }
+
+  /** a hand on each rail: `far` and `near` are how far ahead of her (in her units) each one holds */
+  private hold(dir: number, far: number, near: number, grip: number, liftFar: number, liftNear: number) {
+    const { l, r } = this.hands;
+    const s = this.barS;
+    // never past the end of a rail
+    const farEnd = (this.barL / 2) * BAR_FAR_K - 10;
+    const nearEnd = (this.barL / 2) * BAR_NEAR_K - 10;
+    const fx = this.barX + clamp((this.x - this.barX) / s + dir * far, BAR_SLANT / 2 - farEnd, BAR_SLANT / 2 + farEnd) * s;
+    const nx = this.barX + clamp((this.x - this.barX) / s + dir * near, -BAR_SLANT / 2 - nearEnd, -BAR_SLANT / 2 + nearEnd) * s;
+    this.reach(l, fx, this.barY + (BAR_FAR_Y - BAR_FAR_K * BAR_RAIL - 7 - liftFar) * s);
+    this.reach(r, nx, this.barY + (BAR_NEAR_Y - BAR_NEAR_K * BAR_RAIL - 7 - liftNear) * s);
+    l.reach = r.reach = 420;
+    l.grip = r.grip = grip;
+  }
+
+  /** The demonstration walk: to the bars, in, along to the far end, a turn, back, a flourish, and the bars fold away. */
+  private runBars() {
+    const p = this.tp;
+    const { l, r } = this.hands;
+    const s = this.barS;
+    const pace = this.barPace;
+    const n = this.barSteps;
+    const T = this.actT;
+    if (this.barStage === 0) {
+      // the bars are going up; she makes for the nearer end and watches them arrive
+      this.lookAt(this.barX, this.barY - 120 * s);
+      if (this.arrived) this.face = this.barDir;
+      if (this.arrived && T > 0.62) this.barNext();
+    } else if (this.barStage === 1) {
+      // take hold of both rails
+      const v = T / (0.35 * pace);
+      this.face = this.barDir;
+      this.hold(this.barDir, 50 + this.barStride, 6, smooth(v * 1.6), 0, 0);
+      p.ext -= 7 * hill(v, 0, 0.4, 0.6, 1);
+      p.happy = 1;
+      this.eyes(this.barDir * 4, -0.5);
+      if (v >= 1) this.barNext();
+    } else if (this.barStage === 2 || this.barStage === 4) {
+      // walk: little hops with the weight rolling from side to side, one hand sliding forward as the other holds
+      const dir = this.barStage === 2 ? this.barDir : -this.barDir;
+      const from = this.barStage === 2 ? this.barFrom : this.barFrom + this.barDir * (this.barL - 2 * BAR_MOUTH) * s;
+      const beat = this.barBeat * pace;
+      const half = this.barStride / 2;
+      this.face = dir;
+      this.y = this.destY = this.barY;
+      p.happy = 1;
+      this.eyes(dir * 4, -0.5);
+      if (this.reduced) {
+        // no bouncing: one smooth pass
+        const u = smooth(T / (n * beat));
+        this.x = this.destX = from + dir * this.barStride * n * s * u;
+        this.hold(dir, 50 + half, 6 + half, 1, 0, 0);
+        if (T >= n * beat) {
+          this.barStage = 4;
+          this.barNext();
+        }
+        return;
+      }
+      const i = Math.min(n - 1, Math.floor(T / beat));
+      const v = clamp(T / beat - i, 0, 1);
+      const a = this.beat(v, 0.2, 0.74, 8, 0);
+      this.x = this.destX = from + dir * this.barStride * s * (i + a);
+      const sway = (i % 2 ? 1 : -1) * Math.sin(Math.PI * v);
+      p.tilt += 3.4 * sway;
+      p.lean += dir * 3;
+      const slide = Math.sin(Math.PI * a) * 7;
+      if (i % 2 === 0) this.hold(dir, 50 + this.barStride * (1 - a), 6 + this.barStride * a * 0.6, 1, 0, slide);
+      else this.hold(dir, 50 + this.barStride * a, 6 + this.barStride * (1 - a) * 0.6, 1, slide, 0);
+      if (T >= n * beat) this.barNext();
+    } else if (this.barStage === 3) {
+      // at the far end: a little pivot hop, and round she goes
+      const v = T / (0.38 * pace);
+      this.beat(clamp(v, 0, 1), 0.25, 0.8, 13, 0);
+      this.face = v < 0.45 ? this.barDir : -this.barDir;
+      p.happy = 1;
+      if (v >= 1) this.barNext();
+    } else if (this.barStage === 5) {
+      // back where she started: a proud little flourish
+      const v = clamp(T / (0.8 * pace), 0, 1);
+      const env = hill(v, 0, 0.2, 0.8, 1);
+      if (!this.reduced) this.beat(v, 0.15, 0.7, 16, 0);
+      this.put(l, -66 + Math.sin(this.t * 16 - 1) * 4, -78, env);
+      this.put(r, 66 + Math.sin(this.t * 16 + 1) * 4, -78, env);
+      p.happy = 1;
+      if (v >= 1) {
+        this.barsOn = false;
+        this.barNext();
+      }
+    } else {
+      // the bars fold away; the walk is done when they have gone
+      p.happy = 1;
+      if (this.barFade < 0.02) this.cancel();
+    }
+  }
+
+  private barNext() {
+    this.barStage++;
+    this.actT = 0;
+  }
+
+  /** The bars themselves: posts spring up out of the boards, the rails drop on with a bounce; later they lift off and sink away. */
+  private drawBars(dt: number) {
+    const { parts } = this;
+    if (!this.barsOn && this.barFade < 0.02) {
+      if (this.barsDrawn) {
+        this.barsDrawn = false;
+        parts.barsFar.style.display = parts.barsNear.style.display = 'none';
+        this.setHandBack(false);
+      }
+      return;
+    }
+    const s = this.barS;
+    if (this.barsOn) this.barPop += dt;
+    const railsOn = this.barsOn && this.barPop > 0.2;
+    if (this.reduced) {
+      // no springing about: they are simply there, or not
+      this.barPost = this.barsOn ? 1 : 0;
+      this.barDrop = 0;
+    } else {
+      const steps = dt > 0.02 ? 2 : 1;
+      const h = dt / steps;
+      for (let i = 0; i < steps; i++) {
+        this.vBarPost += (300 * ((this.barsOn ? 1 : 0) - this.barPost) - 19 * this.vBarPost) * h;
+        this.barPost = Math.max(0, this.barPost + this.vBarPost * h);
+        this.vBarDrop += (380 * ((railsOn ? 0 : this.barsOn ? -50 : -34) - this.barDrop) - 15 * this.vBarDrop) * h;
+        this.barDrop += this.vBarDrop * h;
+      }
+    }
+    this.barRailIn += ((railsOn ? 1 : 0) - this.barRailIn) * ease(railsOn ? 18 : 12, dt);
+    this.barFade += ((this.barsOn ? 1 : 0) - this.barFade) * ease(this.barsOn ? 16 : this.barsQuick ? 22 : 9, dt);
+
+    if (!this.barsDrawn) {
+      this.barsDrawn = true;
+      parts.barsFar.style.display = parts.barsNear.style.display = '';
+    }
+    // she is between the rails only while she is on the walkway's floor line
+    const inside = this.act === 'bars' && this.barStage > 0 && this.barStage < 6;
+    this.setHandBack(inside && this.barStage !== 3 && this.barStage !== 5);
+    const place = `translate(${this.barX} ${this.barY}) scale(${s})`;
+    parts.barsFar.setAttribute('transform', place);
+    parts.barsNear.setAttribute('transform', place);
+    parts.barsFar.setAttribute('opacity', String(this.barFade));
+    parts.barsNear.setAttribute('opacity', String(this.barFade));
+    for (const post of parts.barPosts) post.setAttribute('transform', `scale(1 ${this.barPost})`);
+    for (const rail of parts.barRails) {
+      rail.setAttribute('transform', `translate(0 ${this.barDrop})`);
+      rail.setAttribute('opacity', String(this.barRailIn));
+    }
+    // her fingers wrap over the near rail, which is otherwise in front of her hand
+    const r = this.hands.r;
+    parts.barGrip.setAttribute('opacity', String(inside && r.aim ? r.g : 0));
+    parts.barGrip.setAttribute('transform', `translate(${((this.x + (this.cp.ox + r.x) * this.scale - this.barX) / s + BAR_SLANT / 2) / BAR_NEAR_K} 0)`);
+  }
+
+  /** put the left hand behind her body (it holds the far rail) or back in front */
+  private setHandBack(back: boolean) {
+    if (back === this.handBack) return;
+    this.handBack = back;
+    (back ? this.parts.back : this.parts.spin).appendChild(this.hands.l.el);
   }
 
   /** One big jump to the new zone: crouch, launch, tumble, squash down, a little settling hop. */
@@ -1463,6 +2020,8 @@ export class MelissaRig {
 
     parts.root.setAttribute('transform', `translate(${this.x + c.ox * s} ${this.y}) scale(${s}) translate(0 ${-GROUND})`);
     parts.air.setAttribute('transform', `translate(0 ${-up})`);
+    this.drawBars(dt);
+    if (this.handBack) parts.back.setAttribute('transform', `translate(${this.x + c.ox * s} ${this.y}) scale(${s}) translate(0 ${-GROUND - up})`);
     parts.spin.setAttribute('transform', `rotate(${c.spin} 0 -25)`);
     parts.tilt.setAttribute('transform', `rotate(${c.tilt} 0 ${GROUND})`);
     parts.shoe.setAttribute('transform', `scale(${f} 1) rotate(${c.heel} 46 ${GROUND}) rotate(${c.toe} 0 72)`);
@@ -1477,7 +2036,10 @@ export class MelissaRig {
     parts.shadow.setAttribute('cx', String(c.shadowX));
     parts.shadow.setAttribute('cy', String(92 + c.oy + c.shadowY));
     parts.shadow.setAttribute('rx', String(SHADOW * (1 - Math.min(0.6, high / 170)) * (c.oy < -4 ? 0.72 : 1)));
-    parts.shadow.setAttribute('opacity', String(0.26 * (1 - Math.min(0.7, high / 330))));
+    // off her own floor (up on a letter) she has no ground to cast one on
+    const grounded = !(this.act === 'stomp' && this.stompStage > 1 && this.stompStage < 6);
+    this.shadowDim += ((grounded ? 1 : 0) - this.shadowDim) * ease(grounded ? 30 : 14, dt);
+    parts.shadow.setAttribute('opacity', String(0.26 * (1 - Math.min(0.7, high / 330)) * this.shadowDim));
 
     if (c.step > 0.01) {
       parts.step.style.display = '';
@@ -1555,10 +2117,77 @@ export type RigShape = {
   shadow: number;
   /** how far a hand travels toward what it points at */
   reach?: number;
+  /** how it gets around: hopping (the default), walking on its legs, or gliding in the air */
+  gait?: 'hop' | 'walk' | 'float';
+  /** a floater's height off the ground, and how far it bobs around that */
+  hover?: [number, number];
+  /** where the right hand goes to cheer and to wave (the left mirrors it); default: lifted from rest */
+  cheer?: [number, number];
+  wave?: [number, number];
+  /** hands on real arms can't get further than this from the shoulder */
+  arm?: number;
+  /** how much the hands drift at rest, and gesture while talking (1 = Melissa) */
+  sway?: number;
+  gesture?: number;
+  /** take-off speed of a bounce, and how much it squashes on landing (1 = Melissa) */
+  spring?: number;
+  squash?: number;
+  /** height of the open mouth: closed, and how much the voice adds */
+  mouth?: [number, number];
+  /** the point a pose's spin and grow turn about */
+  center?: [number, number];
 };
 
-type Hand = { el: SVGGElement; finger: SVGGraphicsElement; x: number; y: number; p: number; ang: number };
 type Point = { x: number; y: number };
+type Hand = { el: SVGGElement | null; finger: SVGGraphicsElement | null; x: number; y: number; p: number; ang: number; rot: number };
+
+/** What the rig is doing this frame, for a character's animator to move its own parts by. */
+export type RigFrame = {
+  t: number;
+  dt: number;
+  /** loudness of the voice right now, smoothed, 0–1 */
+  voice: number;
+  talking: boolean;
+  happy: boolean;
+  cheering: boolean;
+  waving: boolean;
+  /** what is being pointed at, in avatar units */
+  pointing: Point | null;
+  /** travelling: how much (0–1), which way (-1 left to 1 right), and where in the step */
+  moving: number;
+  dir: number;
+  stride: number;
+  /** height off the ground, and how fast that is changing (up is positive) */
+  air: number;
+  vy: number;
+  /** current lean, in degrees */
+  tilt: number;
+  /** where the eyes are turned, a few units either way */
+  look: Point;
+  /** where the hands are, in the tilt group's units */
+  hands: Record<Side, Point>;
+  /** the character's own move being played, how long it has run (s) and how far through it is (0–1) */
+  act: string | null;
+  actT: number;
+  actP: number;
+};
+
+/** What an animator can ask of the body in return. Hands are [x, y, degrees?]. */
+export type BodyPose = {
+  /** extra height off the ground */
+  lift?: number;
+  /** sideways shift */
+  dx?: number;
+  /** extra lean about the feet, degrees */
+  lean?: number;
+  /** turn and scale about the shape's center */
+  spin?: number;
+  grow?: number;
+  /** take over a hand */
+  hands?: Partial<Record<Side, [number, number, number?]>>;
+};
+
+export type Animator = (frame: RigFrame) => BodyPose | void;
 
 export class AvatarRig {
   x: number;
@@ -1578,7 +2207,11 @@ export class AvatarRig {
   private phase = 0;
   private hop = 0;
   private tilt = 0;
+  private walk = 0;
+  private dir = 0;
   private lagged = 0;
+  private lastUp = 0;
+  private vy = 0;
   private lv = 0;
   private point: Point | null = null;
   private lookTarget: Point | null = null;
@@ -1589,29 +2222,36 @@ export class AvatarRig {
   private happyUntil = 0;
   private talkUntil = 0;
   private blinkAt = now() + 1 + Math.random() * 3;
+  private actName: string | null = null;
+  private actFrom = 0;
+  private actUntil = 0;
+  private pose: BodyPose = {};
 
   private readonly root: SVGGElement;
   private readonly shape: RigShape;
+  private readonly animate: Animator | undefined;
   private readonly parts: {
     jump: SVGGElement;
     tilt: SVGGElement;
     squash: SVGGElement;
-    face: SVGGElement;
     shadow: SVGEllipseElement;
+    face: SVGGElement | null;
     eyes: SVGGElement[];
-    smile: SVGElement;
-    open: SVGEllipseElement;
+    smile: SVGElement | null;
+    open: SVGEllipseElement | null;
   };
   private readonly hands: Record<Side, Hand>;
 
-  constructor(root: SVGGElement, shape: RigShape, at: Point & { scale: number }) {
+  constructor(root: SVGGElement, shape: RigShape, at: Point & { scale: number }, animate?: Animator) {
     this.root = root;
     this.shape = shape;
+    this.animate = animate;
     this.x = this.tx = at.x;
     this.y = this.ty = at.y;
     this.scale = at.scale;
+    const find = <T extends Element>(name: string) => root.querySelector<T>(`[data-av="${name}"]`);
     const q = <T extends Element>(name: string) => {
-      const el = root.querySelector<T>(`[data-av="${name}"]`);
+      const el = find<T>(name);
       if (!el) throw new Error(`Avatar is missing its ${name} part`);
       return el;
     };
@@ -1619,19 +2259,20 @@ export class AvatarRig {
       jump: q('jump'),
       tilt: q('tilt'),
       squash: q('squash'),
-      face: q('face'),
       shadow: q('shadow'),
+      face: find('face'),
       eyes: [...root.querySelectorAll<SVGGElement>('[data-av="eye"]')],
-      smile: q('smile'),
-      open: q('open'),
+      smile: find('smile'),
+      open: find('open'),
     };
     const hand = (side: Side): Hand => ({
-      el: q(`hand-${side}`),
-      finger: q(`finger-${side}`),
+      el: find(`hand-${side}`),
+      finger: find(`finger-${side}`),
       x: shape.hands[side][0],
       y: shape.hands[side][1],
       p: 0,
       ang: 0,
+      rot: 0,
     });
     this.hands = { l: hand('l'), r: hand('r') };
   }
@@ -1680,6 +2321,15 @@ export class AvatarRig {
   mime(ms = 2000) {
     this.talkUntil = now() + ms / 1000;
   }
+  /** play one of the character's own moves (its animator knows them by name) */
+  act(name: string, ms: number) {
+    this.actName = name;
+    this.actFrom = now();
+    this.actUntil = this.actFrom + ms / 1000;
+  }
+  get acting() {
+    return now() < this.actUntil;
+  }
 
   private local(p: Point): Point {
     return { x: (p.x - this.x) / this.scale, y: (p.y - this.y) / this.scale };
@@ -1687,24 +2337,35 @@ export class AvatarRig {
 
   update(dt: number, t: number) {
     const { shape, parts } = this;
+    const gait = shape.gait ?? 'hop';
 
-    // travel: hop along toward the target, rocking from side to side
+    // travel toward the target: hopping and rocking, striding, or leaning into a glide
     const dx = this.tx - this.x;
     const dy = this.ty - this.y;
     const dist = Math.hypot(dx, dy);
     let hopTarget = 0;
     let tiltTarget = 0;
+    let amount = 0;
     if (dist > 1.5) {
-      const step = Math.min(dist, Math.min(dist * 3 + 70, 330) * this.scale * dt);
+      const step = Math.min(dist, Math.min(dist * 3 + 70, 330) * (gait === 'walk' ? 0.6 : 1) * this.scale * dt);
       this.x += (dx / dist) * step;
       this.y += (dy / dist) * step;
-      this.phase += dt * 11;
-      const amount = Math.min(1, dist / 30);
-      hopTarget = Math.abs(Math.sin(this.phase)) * 9 * amount;
-      tiltTarget = ((dx / dist) * 6 + Math.sin(this.phase) * 6) * amount;
+      this.phase += dt * (gait === 'walk' ? 9 : 11);
+      amount = Math.min(1, dist / 30);
+      if (gait === 'hop') {
+        hopTarget = Math.abs(Math.sin(this.phase)) * 9 * amount;
+        tiltTarget = ((dx / dist) * 6 + Math.sin(this.phase) * 6) * amount;
+      } else if (gait === 'walk') {
+        hopTarget = Math.abs(Math.cos(this.phase)) * 3 * amount;
+        tiltTarget = (dx / dist) * 3 * amount;
+      } else {
+        tiltTarget = (dx / dist) * 11 * amount;
+      }
     } else {
       this.phase = 0;
     }
+    this.walk += (amount - this.walk) * ease(12, dt);
+    this.dir += ((amount > 0 ? dx / dist : 0) - this.dir) * ease(8, dt);
 
     const mimed = t < this.talkUntil;
     const talking = this.speaking || mimed;
@@ -1715,15 +2376,16 @@ export class AvatarRig {
     this.tilt += (tiltTarget - this.tilt) * ease(14, dt);
 
     // bounce: ballistic jump, stretch in the air, squash on landing
+    const spring = shape.spring ?? 430;
     if (this.queue > 0 && this.jump === 0 && this.vj === 0) {
-      this.vj = 430;
+      this.vj = spring;
       this.queue--;
     }
     let air = 0;
     if (this.vj !== 0 || this.jump > 0) {
       this.vj -= 1700 * dt;
       this.jump += this.vj * dt;
-      air = -0.09 * Math.min(1, Math.abs(this.vj) / 430);
+      air = -0.09 * Math.min(1, Math.abs(this.vj) / spring);
       if (this.jump <= 0) {
         this.jump = 0;
         this.vj = 0;
@@ -1734,57 +2396,76 @@ export class AvatarRig {
     this.vSquash += (-320 * this.squash - 15 * this.vSquash) * dt;
     this.squash += this.vSquash * dt;
     // breathing, plus a pulse with each syllable
-    const sq = this.squash + air + Math.sin(t * 2.1) * 0.012 - this.lv * 0.035;
-    const up = this.jump + this.hop;
+    const sq = (this.squash + air) * (shape.squash ?? 1) + Math.sin(t * 2.1) * 0.012 - this.lv * 0.035;
+    const hover = gait === 'float' ? (shape.hover?.[0] ?? 16) + Math.sin(t * 1.9) * (shape.hover?.[1] ?? 4) : 0;
+    const up = this.jump + this.hop + hover;
     this.lagged += (up - this.lagged) * ease(10, dt);
     const lag = (up - this.lagged) * 0.55;
+    if (dt > 0) this.vy += ((up - this.lastUp) / dt - this.vy) * ease(20, dt);
+    this.lastUp = up;
 
-    this.root.setAttribute('transform', `translate(${this.x} ${this.y}) scale(${this.scale})`);
-    parts.jump.setAttribute('transform', `translate(0 ${-up})`);
-    parts.tilt.setAttribute('transform', `rotate(${this.tilt} 0 ${GROUND})`);
-    parts.squash.setAttribute('transform', `translate(0 ${GROUND}) scale(${1 + sq * 0.8} ${1 - sq}) translate(0 ${-GROUND})`);
-    parts.shadow.setAttribute('rx', String(shape.shadow * (1 - Math.min(0.5, up / 130))));
-
-    // hands: cheer, point, wave, talk with them, or float at rest
+    // hands: held by the character's own move, else cheer, point, wave, talk with them, or float at rest
     const target = this.point && this.local(this.point);
     const cheering = t < this.cheerUntil;
     const waving = t < this.waveUntil;
+    const held = this.pose.hands;
+    const cheerAt = shape.cheer ?? [shape.hands.r[0] * 0.86, shape.hands.r[1] - 66];
+    const waveAt = shape.wave ?? [shape.hands.r[0] + 2, shape.hands.r[1] - 60];
+    const gesture = shape.gesture ?? 1;
     for (const side of SIDES) {
       const hand = this.hands[side];
       const sign = side === 'l' ? -1 : 1;
       const rest = shape.hands[side];
+      const sx = sign * shape.shoulder;
+      const sy = shape.shoulderY;
       let gx = rest[0];
-      let gy = rest[1] + Math.sin(t * 1.7 + (sign > 0 ? 1.3 : 0)) * 3;
+      let gy = rest[1] + Math.sin(t * 1.7 + (sign > 0 ? 1.3 : 0)) * 3 * (shape.sway ?? 1);
+      let rot = 0;
       let pointing = 0;
-      if (cheering) {
-        gx = rest[0] * 0.86 + Math.sin(t * 16 + sign) * 5;
-        gy = rest[1] - 66;
+      const hold = held?.[side];
+      if (hold) {
+        [gx, gy] = hold;
+        rot = hold[2] ?? 0;
+      } else if (cheering) {
+        gx = sign * cheerAt[0] + Math.sin(t * 16 + sign) * 5;
+        gy = cheerAt[1];
       } else if (target && (target.x >= 0 ? 'r' : 'l') === side) {
-        const sx = sign * shape.shoulder;
-        const sy = shape.shoulderY;
         const vx = target.x - sx;
         const vy = target.y - sy;
         const len = Math.hypot(vx, vy) || 1;
-        const reach = Math.max(48, Math.min(len - 24, shape.reach ?? 110));
+        const reach = Math.max(Math.min(48, shape.arm ?? 48), Math.min(len - 24, shape.reach ?? 110));
         gx = sx + (vx / len) * reach;
         gy = sy + (vy / len) * reach;
         hand.ang = Math.atan2(vy, vx);
         pointing = 1;
       } else if (side === 'r' && waving) {
-        gx = rest[0] + 2 + Math.sin(t * 13) * 13;
-        gy = rest[1] - 60;
+        gx = waveAt[0] + Math.sin(t * 13) * 13;
+        gy = waveAt[1];
       } else if (talking) {
         // the hands take turns gesturing, lifting with the voice
         const lead = Math.floor(t / 1.3) % 2 === (side === 'l' ? 0 : 1);
-        gy -= lead ? 14 + this.lv * 30 : this.lv * 8;
-        gx -= lead ? sign * 6 : 0;
+        gy -= (lead ? 14 + this.lv * 30 : this.lv * 8) * gesture;
+        gx -= lead ? sign * 6 * gesture : 0;
+      }
+      if (shape.arm) {
+        const far = Math.hypot(gx - sx, gy - sy);
+        if (far > shape.arm) {
+          gx = sx + ((gx - sx) / far) * shape.arm;
+          gy = sy + ((gy - sy) / far) * shape.arm;
+        }
       }
       hand.x += (gx - hand.x) * ease(11, dt);
       hand.y += (gy - hand.y) * ease(11, dt);
       hand.p += (pointing - hand.p) * ease(9, dt);
-      hand.el.setAttribute('transform', `translate(${hand.x} ${hand.y + lag}) rotate(${hand.p > 0.02 ? (hand.ang * 180) / Math.PI : 0})`);
-      hand.finger.setAttribute('transform', `scale(${Math.max(0.001, hand.p)} 1)`);
-      hand.finger.style.visibility = hand.p > 0.03 ? 'visible' : 'hidden';
+      hand.rot += (rot - hand.rot) * ease(11, dt);
+      if (hand.el) {
+        const turn = hand.p > 0.02 ? (hand.ang * 180) / Math.PI : hand.rot;
+        hand.el.setAttribute('transform', `translate(${hand.x} ${hand.y + lag}) rotate(${turn})`);
+      }
+      if (hand.finger) {
+        hand.finger.setAttribute('transform', `scale(${Math.max(0.001, hand.p)} 1)`);
+        hand.finger.style.visibility = hand.p > 0.03 ? 'visible' : 'hidden';
+      }
     }
 
     // eyes follow what is being pointed at, else whatever lookAt was given
@@ -1799,7 +2480,7 @@ export class AvatarRig {
     }
     this.lx += (gx - this.lx) * ease(9, dt);
     this.ly += (gy - this.ly) * ease(9, dt);
-    parts.face.setAttribute('transform', `translate(${this.lx} ${this.ly})`);
+    parts.face?.setAttribute('transform', `translate(${this.lx} ${this.ly})`);
 
     if (t > this.blinkAt + 0.13) this.blinkAt = t + 1.6 + Math.random() * 3.6;
     const blink = t > this.blinkAt ? 0.1 : 1;
@@ -1811,8 +2492,45 @@ export class AvatarRig {
       eye.setAttribute('transform', `translate(${ex} ${ey}) scale(1 ${happy ? 1 : blink}) translate(${-ex} ${-ey})`);
     }
 
-    parts.smile.style.display = talking ? 'none' : '';
-    parts.open.style.display = talking ? '' : 'none';
-    if (talking) parts.open.setAttribute('ry', String(1.2 + this.lv * 8));
+    if (parts.smile) parts.smile.style.display = talking ? 'none' : '';
+    if (parts.open) {
+      parts.open.style.display = talking ? '' : 'none';
+      const [shut, wide] = shape.mouth ?? [1.2, 8];
+      if (talking) parts.open.setAttribute('ry', String(shut + this.lv * wide));
+    }
+
+    // the character's own parts, and whatever it asks of the body in return
+    const acting = t < this.actUntil;
+    this.pose =
+      this.animate?.({
+        t,
+        dt,
+        voice: this.lv,
+        talking,
+        happy,
+        cheering,
+        waving,
+        pointing: target,
+        moving: this.walk,
+        dir: this.dir,
+        stride: this.phase,
+        air: up,
+        vy: this.vy,
+        tilt: this.tilt,
+        look: { x: this.lx, y: this.ly },
+        hands: { l: { x: this.hands.l.x, y: this.hands.l.y + lag }, r: { x: this.hands.r.x, y: this.hands.r.y + lag } },
+        act: acting ? this.actName : null,
+        actT: acting ? t - this.actFrom : 0,
+        actP: acting ? Math.min(1, (t - this.actFrom) / (this.actUntil - this.actFrom)) : 0,
+      }) ?? {};
+    const { lift = 0, dx: shift = 0, lean = 0, spin = 0, grow = 1 } = this.pose;
+    const [cx, cy] = shape.center ?? [0, -30];
+    const turned = spin !== 0 || grow !== 1 ? ` translate(${cx} ${cy}) rotate(${spin}) scale(${grow}) translate(${-cx} ${-cy})` : '';
+
+    this.root.setAttribute('transform', `translate(${this.x} ${this.y}) scale(${this.scale})`);
+    parts.jump.setAttribute('transform', `translate(${shift} ${-(up + lift)})`);
+    parts.tilt.setAttribute('transform', `rotate(${this.tilt + lean} 0 ${GROUND})${turned}`);
+    parts.squash.setAttribute('transform', `translate(0 ${GROUND}) scale(${1 + sq * 0.8} ${1 - sq}) translate(0 ${-GROUND})`);
+    parts.shadow.setAttribute('rx', String(shape.shadow * (1 - Math.min(0.5, Math.max(0, up + lift) / 130))));
   }
 }
